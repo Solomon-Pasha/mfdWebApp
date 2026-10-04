@@ -21,7 +21,7 @@ dotnet run
 
 ### Frontend
 ```bash
-cd frontend
+cd my-ftd-app
 bun install
 bun dev
 ```
