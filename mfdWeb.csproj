@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <!--
+  csproj-additions.xml
+ 
+  This is NOT a full .csproj — just the <ItemGroup> of PackageReference
+  entries you need to add inside your existing .csproj's <Project> element,
+  alongside whatever's already there (e.g. Microsoft.EntityFrameworkCore
+  that you added when fixing the first error).
+ 
+  Three packages, each with a distinct job:
+    - Microsoft.EntityFrameworkCore        -> the core EF Core runtime (you have this already)
+    - Microsoft.EntityFrameworkCore.Sqlite  -> the SQLite provider
+    - Microsoft.EntityFrameworkCore.Design  -> design-time tooling, needed
+                                               for `dotnet ef migrations add`
+                                               and `dotnet ef database update`
+                                               to work from the CLI.
+ 
+  Forgetting the .Design package is a common gotcha: the app will build and
+  run fine, but `dotnet ef` commands will fail with an error about missing
+  design-time services.
+-->
+    <ItemGroup>
+      <PackageReference Include="BCrypt.Net-Next" Version="4.2.0" />
+      <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.9" />
+      <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.9" />
+      <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.9">
+        <PrivateAssets>all</PrivateAssets>
+        <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      </PackageReference>
+    </ItemGroup>
+
+</Project>

@@ -1,0 +1,114 @@
+// ---------------------------------------------------------------------------
+// CharacterAccessController.cs
+// Manages access to character sheets.
+//   GET    /api/characters/{id}/access              — list players with access
+//   POST   /api/characters/{id}/access              — grant access to a player
+//   DELETE /api/characters/{id}/access/{playerId}   — revoke access
+// ---------------------------------------------------------------------------
+
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using FatedToDie.Data;
+
+namespace FatedToDie.Controllers;
+
+[ApiController]
+[Route("api/characters/{characterId}/access")]
+public sealed class CharacterAccessController : ControllerBase
+{
+    private readonly FatedToDieDbContext _db;
+
+    public CharacterAccessController(FatedToDieDbContext db)
+    {
+        _db = db;
+    }
+
+    /// <summary>
+    /// GET /api/characters/{characterId}/access
+    /// Returns the list of player IDs who have access to this character.
+    /// </summary>
+    [HttpGet]
+    public async Task<IActionResult> GetAll(string characterId, CancellationToken ct)
+    {
+        var characterExists = await _db.Characters.AnyAsync(c => c.Id == characterId, ct);
+        if (!characterExists)
+            return NotFound(new { message = $"No character found with id '{characterId}'." });
+
+        var access = await _db.CharacterAccess
+            .AsNoTracking()
+            .Where(a => a.CharacterId == characterId)
+            .OrderBy(a => a.GrantedAt)
+            .Select(a => new { a.PlayerId, a.GrantedAt })
+            .ToListAsync(ct);
+
+        return Ok(access);
+    }
+
+    /// <summary>
+    /// POST /api/characters/{characterId}/access
+    /// Grants a player access to this character sheet.
+    /// </summary>
+    [HttpPost]
+    public async Task<IActionResult> Grant(
+        string characterId,
+        [FromBody] AccessGrantRequest request,
+        CancellationToken ct)
+    {
+        var characterExists = await _db.Characters.AnyAsync(c => c.Id == characterId, ct);
+        if (!characterExists)
+            return NotFound(new { message = $"No character found with id '{characterId}'." });
+
+        var alreadyGranted = await _db.CharacterAccess
+            .AnyAsync(a => a.CharacterId == characterId && a.PlayerId == request.PlayerId, ct);
+        if (alreadyGranted)
+            return Conflict(new { message = $"Player '{request.PlayerId}' already has access." });
+
+        _db.CharacterAccess.Add(new CharacterAccessEntity
+        {
+            CharacterId = characterId,
+            PlayerId = request.PlayerId,
+            GrantedAt = DateTimeOffset.UtcNow,
+        });
+        await _db.SaveChangesAsync(ct);
+
+        return Ok(new { characterId, request.PlayerId });
+    }
+
+    /// <summary>
+    /// DELETE /api/characters/{characterId}/access/{playerId}
+    /// Revokes a player's access to this character sheet.
+    /// The original OwnerId cannot have their access revoked.
+    /// </summary>
+    [HttpDelete("{playerId}")]
+    public async Task<IActionResult> Revoke(
+        string characterId,
+        string playerId,
+        CancellationToken ct)
+    {
+        var character = await _db.Characters
+            .FirstOrDefaultAsync(c => c.Id == characterId, ct);
+        if (character is null)
+            return NotFound(new { message = $"No character found with id '{characterId}'." });
+
+        if (character.OwnerId == playerId)
+            return BadRequest(new
+            {
+                message = "Cannot revoke access from the character's owner."
+            });
+
+        var row = await _db.CharacterAccess
+            .FirstOrDefaultAsync(a => a.CharacterId == characterId && a.PlayerId == playerId, ct);
+        if (row is null)
+            return NotFound(new { message = $"Player '{playerId}' does not have access." });
+
+        _db.CharacterAccess.Remove(row);
+        await _db.SaveChangesAsync(ct);
+
+        return NoContent();
+    }
+}
+
+public sealed record AccessGrantRequest
+{
+    public required string PlayerId { get; init; }
+}

@@ -1,0 +1,25 @@
+# ---------------------------------------------------------------------------
+# bunfig.toml
+# Project-level Bun config. Two protections set up here:
+#   1. exact = true       -> mirrors npm's `save-exact`: every `bun add`
+#                             writes a literal pinned version, never a ^range.
+#   2. minimumReleaseAge   -> supply-chain guard: refuses to install any
+#                             package version published more recently than
+#                             this many seconds ago.
+# ---------------------------------------------------------------------------
+
+[install]
+# Always write exact versions to package.json (no ^ or ~ ranges).
+exact = true
+
+# Only install package versions published at least 3 days ago.
+# Known limitation (Bun issue #30525, as of 1.3.x): this is only enforced
+# at the moment a NEW dependency is resolved — it does NOT re-check
+# versions already sitting in bun.lock. Re-adding/bumping a dependency is
+# what triggers the check, not a plain `bun install` of an existing lockfile.
+minimumReleaseAge = 259200
+
+# Packages exempt from the age gate — add names here deliberately, when
+# you specifically want the newest release immediately (e.g. you're
+# tracking a fix you already vetted yourself).
+minimumReleaseAgeExcludes = ["@types/bun"]
