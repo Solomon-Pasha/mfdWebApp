@@ -4,7 +4,92 @@
 // Rendered as fixed-position React components floating over the Pixi canvas.
 // ---------------------------------------------------------------------------
 
+import { useState, useRef, useCallback } from "react";
 import type { CombatAspect, CombatEntity, CombatZone, CardinalDir } from "./types";
+import { MAX_ENTITIES_PER_ZONE } from "./types";
+
+// ── useDraggable hook ─────────────────────────────────────────────────────────
+// Returns pointer-event handlers for a drag handle and the current offset
+// from the initial position. The panel applies this offset to its position.
+
+function useDraggable() {
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const drag = useRef<{ startX: number; startY: number; baseX: number; baseY: number } | null>(null);
+
+  const onPointerDown = useCallback((e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest("button, input, select, textarea, a")) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      baseX:  offset.x,
+      baseY:  offset.y,
+    };
+  }, [offset]);
+
+  const onPointerMove = useCallback((e: React.PointerEvent) => {
+    if (!drag.current) return;
+    setOffset({
+      x: drag.current.baseX + (e.clientX - drag.current.startX),
+      y: drag.current.baseY + (e.clientY - drag.current.startY),
+    });
+  }, []);
+
+  const onPointerUp = useCallback(() => {
+    drag.current = null;
+  }, []);
+
+  return { offset, onPointerDown, onPointerMove, onPointerUp };
+}
+
+// ── DraggablePanel ────────────────────────────────────────────────────────────
+// Wrapper that positions the panel, applies drag offset, and renders the
+// title row with a grab handle. All three panels use this.
+
+interface DraggablePanelProps {
+  x: number;
+  y: number;
+  title: React.ReactNode;
+  onClose: () => void;
+  children: React.ReactNode;
+  extraStyle?: React.CSSProperties;
+  /** Frame width in px (default 260). */
+  width?: number;
+}
+
+export function DraggablePanel({ x, y, title, onClose, children, extraStyle, width }: DraggablePanelProps) {
+  const { offset, onPointerDown, onPointerMove, onPointerUp } = useDraggable();
+  const base = panelPosition(x, y, width);
+
+  const pos: React.CSSProperties = {
+    left: (base.left as number) + offset.x,
+    top:  (base.top  as number) + offset.y,
+    ...(width ? { width: `${width}px` } : {}),
+  };
+
+  return (
+    <div
+      style={{ ...p.frame, ...pos }}
+      // Only presses on the padding ring hit the frame itself
+      onPointerDown={e => { if (e.target === e.currentTarget) onPointerDown(e); }}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+    >
+      <div style={{ ...p.panel, ...extraStyle }}>
+        <div style={p.dragHandle} onPointerDown={onPointerDown} title="Drag to move">
+          <span style={p.dragGrip}>⠿</span>
+          <span style={p.title}>{title}</span>
+          <button style={p.close} onClick={onClose}>✕</button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
 
 // CSS colour equivalents for border highlights
 export const BORDER_CSS: Record<CardinalDir, string> = {
@@ -16,14 +101,48 @@ export const BORDER_CSS: Record<CardinalDir, string> = {
 
 // ── Panel position helper ─────────────────────────────────────────────────────
 
-/** Positions the panel near (x, y), nudging inward if it would overflow. */
-export function panelPosition(x: number, y: number): React.CSSProperties {
-  const PANEL_W = 260;
+export function panelPosition(x: number, y: number, width = 260): React.CSSProperties {
+  const PANEL_W = width;
   const PANEL_H = 320;
   const OFFSET  = 12;
   const left = x + OFFSET + PANEL_W > window.innerWidth  ? x - PANEL_W - OFFSET : x + OFFSET;
   const top  = y + OFFSET + PANEL_H > window.innerHeight ? y - PANEL_H - OFFSET : y + OFFSET;
   return { left, top };
+}
+
+// ── Zone picker ───────────────────────────────────────────────────────────────
+// Shown when right-clicking a tile that contains both a zone and entities.
+// Lists all options; selecting one calls the appropriate callback.
+
+interface ZonePickerProps {
+  zone: CombatZone;
+  entities: CombatEntity[];
+  x: number;
+  y: number;
+  onSelectZone: () => void;
+  onSelectEntity: (entity: CombatEntity) => void;
+  onClose: () => void;
+}
+
+export function ZonePicker({
+  zone, entities, x, y, onSelectZone, onSelectEntity, onClose,
+}: ZonePickerProps) {
+  return (
+    <DraggablePanel x={x} y={y} title="Select target" onClose={onClose} extraStyle={{ gap: "4px" }}>
+      <button style={p.pickerRow} onClick={onSelectZone}>
+        <span style={p.pickerIcon}>◇</span>
+        <span style={p.pickerLabel}>{zone.label}</span>
+        <span style={p.pickerType}>zone</span>
+      </button>
+      {entities.map(entity => (
+        <button key={entity.id} style={p.pickerRow} onClick={() => onSelectEntity(entity)}>
+          <span style={{ ...p.pickerIcon, color: entity.isTakenOut ? "#D94A4A" : "#A8332B" }}>■</span>
+          <span style={p.pickerLabel}>{entity.name}</span>
+          <span style={p.pickerType}>{entity.isTakenOut ? "taken out" : "entity"}</span>
+        </button>
+      ))}
+    </DraggablePanel>
+  );
 }
 
 // ── Zone panel ───────────────────────────────────────────────────────────────
@@ -35,11 +154,24 @@ interface ZonePanelProps {
   highlightEdge: CardinalDir | null;
   onHighlight: (edge: CardinalDir) => void;
   onClose: () => void;
+  /** Opens the add-character dialog with this zone preselected. */
+  onAddCharacter?: () => void;
+  /** Sets a border (mirrored onto the neighbouring zone). Omit for read-only. */
+  onSetBorder?: (dir: CardinalDir, value: number) => void;
+}
+
+const BORDER_MIN = -1;   // impassable
+const BORDER_MAX = 20;
+
+function borderText(v: number) {
+  return v < 0 ? "wall" : String(v);
 }
 
 export function ZonePanel({
-  zone, x, y, highlightEdge, onHighlight, onClose,
+  zone, x, y, highlightEdge, onHighlight, onClose, onAddCharacter, onSetBorder,
 }: ZonePanelProps) {
+  const count = zone.entityIds.length;
+  const full  = count >= MAX_ENTITIES_PER_ZONE;
   const borders: { dir: CardinalDir; label: string; value: number }[] = [
     { dir: "N", label: "North", value: zone.borderNorth },
     { dir: "E", label: "East",  value: zone.borderEast  },
@@ -48,12 +180,7 @@ export function ZonePanel({
   ];
 
   return (
-    <div style={{ ...p.panel, ...panelPosition(x, y) }}>
-      <div style={p.titleRow}>
-        <span style={p.title}>{zone.label}</span>
-        <button style={p.close} onClick={onClose}>✕</button>
-      </div>
-
+    <DraggablePanel x={x} y={y} title={zone.label} onClose={onClose}>
       <p style={p.sectionHead}>
         Borders
         <span style={p.hint}> click to highlight</span>
@@ -62,9 +189,16 @@ export function ZonePanel({
         {borders.map(b => {
           const active = highlightEdge === b.dir;
           const colour = BORDER_CSS[b.dir];
+          const step = (delta: number) => (e: React.MouseEvent) => {
+            e.stopPropagation();
+            const next = Math.min(BORDER_MAX, Math.max(BORDER_MIN, b.value + delta));
+            if (next !== b.value) onSetBorder?.(b.dir, next);
+          };
           return (
-            <button
+            <div
               key={b.dir}
+              role="button"
+              tabIndex={0}
               style={{
                 ...p.borderBtn,
                 borderColor: active ? colour : "#3A3A40",
@@ -72,21 +206,55 @@ export function ZonePanel({
                 background:  active ? `${colour}18` : "transparent",
               }}
               onClick={() => onHighlight(b.dir)}
+              onKeyDown={e => { if (e.key === "Enter" || e.key === " ") onHighlight(b.dir); }}
+              title={b.value < 0
+                ? "Impassable"
+                : `Crossing costs ${1 + b.value} shift${b.value === 0 ? "" : "s"}`}
             >
               <span style={p.borderDir}>{b.dir}</span>
               <span style={p.borderLabel}>{b.label}</span>
-              <span style={p.borderVal}>{b.value}</span>
-            </button>
+              <div style={p.borderStepper}>
+                {onSetBorder && (
+                  <button style={p.stepBtn} onClick={step(-1)} disabled={b.value <= BORDER_MIN}
+                    aria-label={`Lower ${b.label} border`}>−</button>
+                )}
+                <span style={{ ...p.borderVal, color: b.value < 0 ? "#D94A4A" : undefined }}>
+                  {borderText(b.value)}
+                </span>
+                {onSetBorder && (
+                  <button style={p.stepBtn} onClick={step(1)} disabled={b.value >= BORDER_MAX}
+                    aria-label={`Raise ${b.label} border`}>+</button>
+                )}
+              </div>
+            </div>
           );
         })}
       </div>
+      <p style={p.empty}>Cost to cross = 1 + border · −1 = wall</p>
 
       <p style={p.sectionHead}>Zone aspects</p>
       {zone.zoneAspects.length === 0
         ? <p style={p.empty}>None</p>
         : zone.zoneAspects.map(a => <AspectRow key={a.id} aspect={a} />)
       }
-    </div>
+
+      <p style={p.sectionHead}>
+        Occupants
+        <span style={{ ...p.hint, color: full ? "#D94A4A" : "#5C5A50" }}>
+          {" "}{count}/{MAX_ENTITIES_PER_ZONE}{full ? " — full" : ""}
+        </span>
+      </p>
+      {onAddCharacter && (
+        <button
+          style={{ ...p.pickerRow, justifyContent: "center", opacity: full ? 0.4 : 1, cursor: full ? "not-allowed" : "pointer" }}
+          onClick={onAddCharacter}
+          disabled={full}
+          title={full ? `This zone already holds ${MAX_ENTITIES_PER_ZONE} units` : undefined}
+        >
+          <span style={p.pickerLabel}>+ Add character here</span>
+        </button>
+      )}
+    </DraggablePanel>
   );
 }
 
@@ -106,24 +274,20 @@ const SEV_COLOUR = {
 } as const;
 
 export function EntityPanel({ entity, x, y, onClose }: EntityPanelProps) {
+  const title = (
+    <>
+      {entity.name}
+      {entity.isTakenOut && <span style={p.takenOut}>TAKEN OUT</span>}
+    </>
+  );
   return (
-    <div style={{ ...p.panel, ...panelPosition(x, y) }}>
-      <div style={p.titleRow}>
-        <span style={p.title}>{entity.name}</span>
-        {entity.isTakenOut && <span style={p.takenOut}>TAKEN OUT</span>}
-        <button style={p.close} onClick={onClose}>✕</button>
-      </div>
-
+    <DraggablePanel x={x} y={y} title={title} onClose={onClose}>
       <p style={p.sectionHead}>Consequences</p>
       {entity.consequences.length === 0
         ? <p style={p.empty}>None</p>
         : entity.consequences.map(c => (
           <div key={c.id} style={p.consequenceRow}>
-            <span style={{
-              ...p.sevBadge,
-              color: SEV_COLOUR[c.severity],
-              borderColor: SEV_COLOUR[c.severity],
-            }}>
+            <span style={{ ...p.sevBadge, color: SEV_COLOUR[c.severity], borderColor: SEV_COLOUR[c.severity] }}>
               {c.severity}
             </span>
             <span style={p.consequenceText}>{c.text}</span>
@@ -150,7 +314,7 @@ export function EntityPanel({ entity, x, y, onClose }: EntityPanelProps) {
         ? <p style={p.empty}>None</p>
         : entity.temporaryAspects.map(a => <AspectRow key={a.id} aspect={a} />)
       }
-    </div>
+    </DraggablePanel>
   );
 }
 
@@ -173,26 +337,43 @@ function AspectRow({ aspect }: { aspect: CombatAspect }) {
 // ── Panel styles ──────────────────────────────────────────────────────────────
 
 const p: Record<string, React.CSSProperties> = {
-  panel: {
+  frame: {
     position: "fixed",
     width: "260px",
+    boxSizing: "border-box",
+    padding: "6px",                 // the grab ring — widen for an easier target
     background: "#1C1C22",
     border: "1px solid #3A3A40",
     borderRadius: "6px",
-    padding: "0.75rem",
-    zIndex: 100,
-    fontFamily: "'IBM Plex Sans', sans-serif",
     boxShadow: "0 8px 24px rgba(0,0,0,0.6)",
+    zIndex: 100,
+    cursor: "move",
+  },
+  panel: {
+    cursor: "auto",                 // stop the move cursor inheriting into content
+    padding: "0.25rem 0.5rem 0.5rem",
+    fontFamily: "'IBM Plex Sans', sans-serif",
     display: "flex",
     flexDirection: "column",
     gap: "0.5rem",
     maxHeight: "420px",
     overflowY: "auto",
   },
-  titleRow: {
+  dragHandle: {
     display: "flex",
     alignItems: "center",
     gap: "0.5rem",
+    cursor: "grab",
+    userSelect: "none",
+    padding: "2px 0 4px",
+    borderBottom: "1px solid #2A2A30",
+    marginBottom: "2px",
+  },
+  dragGrip: {
+    color: "#3A3A40",
+    fontSize: "14px",
+    flexShrink: 0,
+    lineHeight: 1,
   },
   title: {
     fontFamily: "'Barlow Condensed', sans-serif",
@@ -263,6 +444,24 @@ const p: Record<string, React.CSSProperties> = {
     fontFamily: "'IBM Plex Mono', monospace",
     fontSize: "14px",
     fontWeight: "bold",
+    minWidth: "30px",
+    textAlign: "center",
+  },
+  borderStepper: {
+    display: "flex",
+    alignItems: "center",
+    gap: "4px",
+  },
+  stepBtn: {
+    background: "transparent",
+    border: "1px solid #3A3A40",
+    borderRadius: "3px",
+    color: "#8C8A7E",
+    width: "18px",
+    height: "18px",
+    lineHeight: 1,
+    padding: 0,
+    cursor: "pointer",
   },
   consequenceRow: {
     display: "flex",
@@ -345,5 +544,38 @@ const p: Record<string, React.CSSProperties> = {
     fontFamily: "'IBM Plex Mono', monospace",
     fontSize: "9px",
     color: "#5C5A50",
+  },
+  // Picker
+  pickerRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: "0.5rem",
+    padding: "0.5rem 0.6rem",
+    background: "transparent",
+    border: "1px solid #2A2A30",
+    borderRadius: "4px",
+    cursor: "pointer",
+    width: "100%",
+    textAlign: "left",
+    transition: "background 0.1s, border-color 0.1s",
+  },
+  pickerIcon: {
+    fontSize: "12px",
+    color: "#5C5A50",
+    flexShrink: 0,
+    width: "14px",
+    textAlign: "center",
+  },
+  pickerLabel: {
+    fontFamily: "'Barlow Condensed', sans-serif",
+    fontSize: "15px",
+    color: "#E8E3D3",
+    flex: 1,
+  },
+  pickerType: {
+    fontFamily: "'IBM Plex Mono', monospace",
+    fontSize: "9px",
+    color: "#5C5A50",
+    flexShrink: 0,
   },
 };

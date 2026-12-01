@@ -10,7 +10,8 @@
 // ---------------------------------------------------------------------------
 
 import * as PIXI from "pixi.js";
-import type { CardinalDir } from "./types";
+import type { CardinalDir, CombatEntity, CombatZone } from "./types";
+import { sharedBorder } from "./movement";
 
 // ── Tile dimensions ──────────────────────────────────────────────────────────
 
@@ -34,6 +35,22 @@ export const COL = {
   borderS:          0x4CAF7A,   // green
   borderE:          0xD9A44A,   // amber
   borderW:          0xD94A4A,   // red
+  // Taken-out entities are drawn in greys
+  cubeOutTop:       0x5C5A50,
+  cubeOutLeft:      0x2E2D28,
+  cubeOutRight:     0x45433C,
+  // Move-mode indicators
+  moveTarget:       0xB08D57,   // gold — valid destination
+  moveInvalid:      0x5C5A50,   // grey — current zone (no-op)
+  moveFull:         0xD94A4A,   // red — zone at capacity
+  moveFar:          0xD97A4A,   // orange — costs more shifts than are left / not their turn
+  // Targeting: zones within an ability's range
+  rangeFill:        0xD9774A,
+  // Zone borders drawn on the board
+  borderMark:       0xD9A44A,   // amber — border > 0 (costs extra shifts)
+  borderWall:       0xD94A4A,   // red — impassable
+  activeTurn:       0xE8C27A,   // marker under the entity whose turn it is
+  selected:         0xE8C27A,   // outline on the entity being moved
 } as const;
 
 // ── Iso projection ───────────────────────────────────────────────────────────
@@ -114,51 +131,315 @@ export function drawTile(
   }
 }
 
-// ── Cube drawing ─────────────────────────────────────────────────────────────
+/**
+ * Tints a set of zones — used to show which zones an ability can reach
+ * while targeting. Clears `g` first; pass an empty list to clear.
+ */
+export function drawZoneHighlights(g: PIXI.Graphics, zones: CombatZone[], colour = COL.rangeFill): void {
+  g.clear();
+  for (const z of zones) {
+    const cx = isoX(z.position.x, z.position.y);
+    const cy = isoY(z.position.x, z.position.y);
+    g.poly([cx, cy - TH / 2, cx + TW / 2, cy, cx, cy + TH / 2, cx - TW / 2, cy])
+      .fill({ color: colour, alpha: 0.13 })
+      .stroke({ color: colour, width: 1.5, alpha: 0.45 });
+  }
+}
+
+/** Screen-space endpoints of a tile edge (see drawTile for the mapping). */
+function edgeVerts(col: number, row: number, dir: CardinalDir): [[number, number], [number, number]] {
+  const cx = isoX(col, row);
+  const cy = isoY(col, row);
+  const T: [number, number] = [cx,          cy - TH / 2];
+  const R: [number, number] = [cx + TW / 2, cy         ];
+  const B: [number, number] = [cx,          cy + TH / 2];
+  const L: [number, number] = [cx - TW / 2, cy         ];
+  return { N: [T, R], E: [R, B], S: [B, L], W: [L, T] }[dir] as [[number, number], [number, number]];
+}
 
 /**
- * Draws an isometric cube centred on the tile at (col, row).
- * The cube footprint is half the tile width and height, so it fits neatly
- * inside the diamond. Three faces are drawn (top, left, right) with
- * distinct shades to convey depth without textures.
+ * Marks every non-zero border between adjacent zones:
+ *   wall (-1) — thick red line
+ *   n > 0     — amber line with n tick marks (capped at 6), so a border's
+ *               cost (1 + n) can be read straight off the board
+ * Each shared edge is drawn once (from the zone on its north / west side).
+ * Map edges have nothing to cross and aren't drawn.
+ */
+export function drawBorders(g: PIXI.Graphics, zones: CombatZone[]): void {
+  const byPos = new Map(zones.map(z => [`${z.position.x},${z.position.y}`, z]));
+  for (const z of zones) {
+    const { x: col, y: row } = z.position;
+    // E and S edges of each zone cover every shared edge exactly once
+    for (const [dir, dx, dy] of [["E", 1, 0], ["S", 0, 1]] as const) {
+      const n = byPos.get(`${col + dx},${row + dy}`);
+      if (!n) continue;
+      const value = sharedBorder(z, n);
+      if (!value) continue;   // null (not adjacent) or 0 (open)
+
+      const [[x0, y0], [x1, y1]] = edgeVerts(col, row, dir);
+      const wall = value < 0;
+      const colour = wall ? COL.borderWall : COL.borderMark;
+
+      g.moveTo(x0, y0).lineTo(x1, y1);
+      g.stroke({ color: 0x000000, width: wall ? 7 : 5, alpha: 0.45, cap: "round" });
+      g.moveTo(x0, y0).lineTo(x1, y1);
+      g.stroke({ color: colour, width: wall ? 4 : 2.5, alpha: 0.95, cap: "round" });
+
+      if (!wall) {
+        // Ticks perpendicular to the edge, spread along its middle
+        const ticks = Math.min(value, 6);
+        const len = Math.hypot(x1 - x0, y1 - y0);
+        const ux = (x1 - x0) / len, uy = (y1 - y0) / len;
+        const px = -uy * 5, py = ux * 5;
+        for (let i = 0; i < ticks; i++) {
+          const t = ticks === 1 ? 0.5 : 0.3 + (0.4 * i) / (ticks - 1);
+          const mx = x0 + (x1 - x0) * t, my = y0 + (y1 - y0) * t;
+          g.moveTo(mx - px, my - py).lineTo(mx + px, my + py);
+          g.stroke({ color: colour, width: 2, alpha: 0.95, cap: "round" });
+        }
+      }
+    }
+  }
+}
+
+// ── Cube drawing ─────────────────────────────────────────────────────────────
+
+export interface CubeStyle {
+  /** Scale factor for the cube (1 = half a tile wide). */
+  size?: number;
+  /** Fill opacity — used for the faded "lifted" entity and the ghost preview. */
+  alpha?: number;
+  /** Draw a bright outline (the entity currently being moved). */
+  selected?: boolean;
+  /** Draw in greys (taken out). */
+  takenOut?: boolean;
+}
+
+export interface Box { x0: number; x1: number; y0: number; y1: number; }
+
+/**
+ * Draws an isometric cube whose base is centred on grid point (col, row).
+ * col/row may be fractional, so several cubes can share a tile.
+ * Returns the cube's screen-space bounding box (in world coordinates) for
+ * hit testing.
  */
 export function drawCube(
   g: PIXI.Graphics,
   col: number,
-  row: number
-): void {
+  row: number,
+  style: CubeStyle = {}
+): Box {
+  const size  = style.size  ?? 1;
+  const alpha = style.alpha ?? 1;
   const cx = isoX(col, row);
   const cy = isoY(col, row);
-  const hw = TW / 4;
-  const hh = TH / 4;
-  const ch = CUBE_H;
+  const hw = (TW / 4) * size;
+  const hh = (TH / 4) * size;
+  const ch = CUBE_H * size;
 
-  // Top face
+  const top   = style.takenOut ? COL.cubeOutTop   : COL.cubeTop;
+  const left  = style.takenOut ? COL.cubeOutLeft  : COL.cubeLeft;
+  const right = style.takenOut ? COL.cubeOutRight : COL.cubeRight;
+  const edge  = style.selected
+    ? { color: COL.selected, width: 2, alpha: 1 }
+    : { color: 0x000000, width: 1, alpha: 0.4 * alpha };
+
   g.poly([cx, cy - ch - hh,  cx + hw, cy - ch,  cx, cy - ch + hh,  cx - hw, cy - ch])
-    .fill({ color: COL.cubeTop })
-    .stroke({ color: 0x000000, alpha: 0.4, width: 1 });
-
-  // Left face
+    .fill({ color: top, alpha }).stroke(edge);
   g.poly([cx - hw, cy - ch,  cx, cy - ch + hh,  cx, cy + hh,  cx - hw, cy])
-    .fill({ color: COL.cubeLeft })
-    .stroke({ color: 0x000000, alpha: 0.4, width: 1 });
-
-  // Right face
+    .fill({ color: left, alpha }).stroke(edge);
   g.poly([cx, cy - ch + hh,  cx + hw, cy - ch,  cx + hw, cy,  cx, cy + hh])
-    .fill({ color: COL.cubeRight })
-    .stroke({ color: 0x000000, alpha: 0.4, width: 1 });
+    .fill({ color: right, alpha }).stroke(edge);
+
+  return { x0: cx - hw, x1: cx + hw, y0: cy - ch - hh, y1: cy + hh };
+}
+
+// ── Entity layout ─────────────────────────────────────────────────────────────
+
+/**
+ * Grid-space offsets for n entities sharing one tile (n ≤ 16).
+ *   1      → dead centre
+ *   2–6    → evenly spaced on a small ring
+ *   7–16   → a square grid (3×3 or 4×4) filling the middle of the tile
+ */
+export function entityOffsets(n: number): [number, number][] {
+  if (n <= 1) return [[0, 0]];
+  if (n <= 6) {
+    const r = 0.22;
+    return Array.from({ length: n }, (_, i) => {
+      const a = (2 * Math.PI * i) / n - Math.PI / 4;
+      return [r * Math.cos(a), r * Math.sin(a)] as [number, number];
+    });
+  }
+  const side = Math.ceil(Math.sqrt(n));   // 3 for 7–9, 4 for 10–16
+  const span = 0.62;                      // fraction of the tile the grid covers
+  const step = span / (side - 1);
+  return Array.from({ length: n }, (_, i) => {
+    const c = i % side;
+    const r = Math.floor(i / side);
+    return [-span / 2 + c * step, -span / 2 + r * step] as [number, number];
+  });
+}
+
+/** Cube scale for a tile holding n entities. */
+export function entitySize(n: number): number {
+  if (n <= 1) return 1;
+  if (n <= 4) return 0.6;
+  if (n <= 6) return 0.5;
+  if (n <= 9) return 0.4;
+  return 0.32;
+}
+
+/** Above this many entities in a tile, names are only shown for the active
+ *  or moving entity — otherwise the labels pile on top of each other. */
+const LABEL_CROWD_LIMIT = 6;
+
+export interface EntityHit extends Box {
+  entityId: string;
+  zoneId: string;
+}
+
+/**
+ * Clears `layer` and draws every entity in every zone, back-to-front.
+ * The entity being moved (if any) is drawn faded with a bright outline.
+ * Returns hit boxes in draw order — test them in reverse so the cube drawn
+ * on top wins.
+ */
+export function drawEntities(
+  layer: PIXI.Container,
+  zones: CombatZone[],
+  entities: Record<string, CombatEntity>,
+  movingEntityId: string | null,
+  activeEntityId: string | null = null
+): EntityHit[] {
+  for (const child of layer.removeChildren()) child.destroy();
+
+  const placed: {
+    entity: CombatEntity; zoneId: string; col: number; row: number;
+    size: number; crowded: boolean;
+  }[] = [];
+
+  for (const zone of zones) {
+    const ids = zone.entityIds.filter(id => entities[id]);
+    const offsets = entityOffsets(ids.length);
+    const size = entitySize(ids.length);
+    ids.forEach((id, i) => placed.push({
+      entity: entities[id],
+      zoneId: zone.id,
+      col: zone.position.x + offsets[i][0],
+      row: zone.position.y + offsets[i][1],
+      size,
+      crowded: ids.length > LABEL_CROWD_LIMIT,
+    }));
+  }
+
+  // Painter's order: furthest from the viewer first
+  placed.sort((a, b) => (a.col + a.row) - (b.col + b.row));
+
+  const hits: EntityHit[] = [];
+  for (const p of placed) {
+    const moving = p.entity.id === movingEntityId;
+    const active = p.entity.id === activeEntityId;
+    const g = new PIXI.Graphics();
+
+    // Turn marker: a gold diamond ring on the ground under the active entity
+    if (active) {
+      const cx = isoX(p.col, p.row);
+      const cy = isoY(p.col, p.row);
+      const rw = (TW / 4) * p.size * 1.6;
+      const rh = (TH / 4) * p.size * 1.6;
+      g.poly([cx, cy - rh,  cx + rw, cy,  cx, cy + rh,  cx - rw, cy])
+        .fill({ color: COL.activeTurn, alpha: 0.18 })
+        .stroke({ color: COL.activeTurn, width: 2 });
+    }
+
+    const box = drawCube(g, p.col, p.row, {
+      size: p.size,
+      alpha: moving ? 0.35 : 1,
+      selected: moving,
+      takenOut: p.entity.isTakenOut,
+    });
+    layer.addChild(g);
+
+    if (p.crowded && !active && !moving) {
+      hits.push({ ...box, entityId: p.entity.id, zoneId: p.zoneId });
+      continue;
+    }
+
+    const label = new PIXI.Text({
+      text: p.entity.name,
+      style: {
+        fontFamily: "'IBM Plex Mono', monospace",
+        fontSize: p.size < 1 ? 9 : 11,
+        fill: moving || active ? COL.selected : 0xE8E3D3,
+      },
+    });
+    label.anchor.set(0.5, 1);
+    label.x = isoX(p.col, p.row);
+    label.y = box.y0 - 4;
+    label.alpha = moving ? 0.8 : 1;
+    layer.addChild(label);
+
+    hits.push({ ...box, entityId: p.entity.id, zoneId: p.zoneId });
+  }
+  return hits;
+}
+
+// ── Move-target indicator ─────────────────────────────────────────────────────
+
+export type MoveTargetState =
+  | "valid"     // can move here
+  | "current"   // the entity's own zone
+  | "full"      // zone at capacity
+  | "far"       // costs more shifts than the entity has left
+  | "turn"      // combat running and it isn't this entity's turn
+  | "blocked";  // no route — walls in the way
+
+/**
+ * Redraws the hover graphic shown while moving an entity: an outlined,
+ * lightly-filled tile, plus a translucent "ghost" cube where the entity
+ * will land when the drop is allowed.
+ *   valid   — gold, ghost cube shown
+ *   current — grey: the entity's own zone (dropping cancels)
+ *   full    — red: zone already holds the maximum number of entities
+ *   far     — orange: not enough movement shifts left
+ *   turn    — orange: not this entity's turn
+ *   blocked — grey: walls cut the zone off
+ */
+export function drawMoveTarget(
+  g: PIXI.Graphics,
+  zone: CombatZone | null,
+  state: MoveTargetState
+): void {
+  g.clear();
+  if (!zone) return;
+  const { x: col, y: row } = zone.position;
+  const cx = isoX(col, row);
+  const cy = isoY(col, row);
+  const hw = TW / 2;
+  const hh = TH / 2;
+  const colour =
+    state === "valid" ? COL.moveTarget :
+    state === "full"  ? COL.moveFull   :
+    state === "far" || state === "turn" ? COL.moveFar : COL.moveInvalid;
+
+  g.poly([cx, cy - hh,  cx + hw, cy,  cx, cy + hh,  cx - hw, cy])
+    .fill({ color: colour, alpha: state === "current" ? 0.06 : 0.14 })
+    .stroke({ color: colour, width: 2 });
+
+  if (state === "valid") drawCube(g, col, row, { alpha: 0.3 });
 }
 
 // ── Tile layer redraw ─────────────────────────────────────────────────────────
 
 /**
  * Replaces the tile Graphics layer at index 0 of a world container.
- * Called when the highlighted edge changes so the canvas updates without
- * reinitialising the whole Pixi application.
+ * Called when the highlighted edge or any border changes so the canvas
+ * updates without reinitialising the whole Pixi application.
  */
 export function redrawTiles(
   world: PIXI.Container,
-  zones: { id: string; position: { x: number; y: number } }[],
+  zones: CombatZone[],
   centreCol: number,
   centreRow: number,
   selectedZoneId: string | null,
@@ -180,6 +461,7 @@ export function redrawTiles(
     const isSelected = zone.id === selectedZoneId;
     drawTile(g, c, r, isCentre, isSelected ? highlightEdge : null);
   }
+  drawBorders(g, zones);
 
   world.addChildAt(g, 0);
 }

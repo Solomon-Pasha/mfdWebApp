@@ -9,6 +9,7 @@
 //   /jutsu/new|:id      -> JutsuEditPage (protected)
 //   /combat/new         -> CombatSetupPage (protected)
 //   /combat/:id         -> CombatBoardPage (protected)
+//   /combat/:id/summary -> CombatSummaryPage (protected) — after "End fight"
 //   /                   -> redirect to /characters
 // ---------------------------------------------------------------------------
 
@@ -21,6 +22,7 @@ import SkillEditPage from "./pages/SkillEditPage";
 import JutsuEditPage from "./pages/JutsuEditPage";
 import CombatSetupPage from "./pages/CombatSetupPage";
 import CombatBoardPage from "./pages/CombatBoardPage";
+import CombatSummaryPage from "./pages/CombatSummaryPage";
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -58,6 +60,7 @@ function AppRoutes() {
       <Route path="/jutsu/:id"       element={<ProtectedRoute><JutsuEditPage /></ProtectedRoute>} />
       <Route path="/combat/new"      element={<ProtectedRoute><CombatSetupPage /></ProtectedRoute>} />
       <Route path="/combat/:id"      element={<ProtectedRoute><CombatBoardPage /></ProtectedRoute>} />
+      <Route path="/combat/:id/summary" element={<ProtectedRoute><CombatSummaryPage /></ProtectedRoute>} />
     </Routes>
   );
 }

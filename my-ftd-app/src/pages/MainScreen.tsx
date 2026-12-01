@@ -28,8 +28,8 @@ const TABS: { id: Tab; label: string }[] = [
 
 export default function MainScreen({ apiBaseUrl = "/api" }: MainScreenProps) {
   const [activeTab, setActiveTab] = useState<Tab>("characters");
-  const [skillsRefreshKey, setSkillsRefreshKey] = useState(0);
-  const [jutsuRefreshKey, setJutsuRefreshKey] = useState(0);
+  const [skillsRefreshKey] = useState(0);
+  const [jutsuRefreshKey] = useState(0);
   const { user, logout } = useAuth();
   const navigate = useNavigate();
 

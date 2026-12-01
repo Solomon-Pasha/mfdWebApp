@@ -82,7 +82,7 @@ export default function SkillList({ apiBaseUrl = "/api", refreshKey = 0 }: Skill
   })).filter((g) => g.skills.length > 0);
 
   // Skills with unknown categories (e.g. custom categories added later)
-  const knownCategoryIds = new Set(SKILL_CATEGORIES.map((c) => c.id));
+  const knownCategoryIds = new Set<string>(SKILL_CATEGORIES.map((c) => c.id));
   const uncategorised = skills.filter((s) => !knownCategoryIds.has(s.category));
 
   return (

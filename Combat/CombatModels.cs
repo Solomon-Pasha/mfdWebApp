@@ -146,10 +146,37 @@ public sealed class StressTrack
     /// number of stress shifts, or -1 if none is available.</summary>
     public int FirstAvailableBox(int shifts)
     {
+        if (shifts < 1) return -1;
         for (int i = shifts - 1; i < Filled.Length; i++)
             if (!Filled[i]) return i;
         return -1;
     }
+
+    /// <summary>
+    /// Marks stress per the rules' "high lethality" rule: fill the box for
+    /// that much stress (or the next empty one to its right), then every
+    /// empty box to its left. Returns the box number marked (1-based), or
+    /// null if the stress doesn't fit and needs Consequences.
+    /// </summary>
+    public int? TryAbsorb(int stress)
+    {
+        if (stress <= 0) return 0;
+        var box = FirstAvailableBox(stress);
+        if (box < 0) return null;
+        for (int i = 0; i <= box; i++) Filled[i] = true;
+        return box + 1;
+    }
+}
+
+/// <summary>Stress that didn't fit on a track and is waiting for the
+/// entity to take Consequences (or be Taken Out).</summary>
+public sealed record PendingStress
+{
+    public required string Id { get; init; }
+    public StressTrackKind Track { get; init; }
+    public int Amount { get; init; }
+    /// <summary>Entity that caused it — gets a free tag on any Consequence.</summary>
+    public string? FromEntityId { get; init; }
 }
 
 /// <summary>
@@ -167,6 +194,10 @@ public sealed class Consequence
     public required string Id { get; init; }
     public required ConsequenceSeverity Severity { get; set; }
     public required string Text { get; set; }
+
+    /// <summary>Which track this consequence was taken on — each track has
+    /// its own Mild / Moderate / Severe slots.</summary>
+    public StressTrackKind Track { get; set; } = StressTrackKind.Physical;
 
     /// <summary>
     /// Per-character pool of free tags on this consequence.
@@ -203,6 +234,10 @@ public sealed class CombatEntity
     /// session (per rules: "the same initiative order is used for all
     /// subsequent rounds").</summary>
     public int InitiativeScore { get; set; }
+
+    /// <summary>Athletics rank — breaks initiative ties (rules: "resolve it
+    /// based on Athletics, highest to lowest").</summary>
+    public int AthleticsTiebreak { get; set; }
 
     /// <summary>Whether this entity has taken their action this round.</summary>
     public bool HasActedThisRound { get; set; }
@@ -245,6 +280,30 @@ public sealed class CombatEntity
 
     public bool IsTakenOut { get; set; }
 
+    /// <summary>Stress waiting on Consequences (see absorb endpoint).</summary>
+    public List<PendingStress> PendingStress { get; set; } = new();
+
+    public StressTrack Track(StressTrackKind kind) =>
+        kind == StressTrackKind.Mental ? MentalStress : PhysicalStress;
+
+    /// <summary>
+    /// Applies stress to a track. Returns the box marked, or null when it
+    /// overflowed and was queued as pending stress.
+    /// </summary>
+    public int? TakeStress(StressTrackKind kind, int amount, string? fromEntityId)
+    {
+        var box = Track(kind).TryAbsorb(amount);
+        if (box is null)
+            PendingStress.Add(new PendingStress
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Track = kind,
+                Amount = amount,
+                FromEntityId = fromEntityId,
+            });
+        return box;
+    }
+
     /// <summary>Whether this entity declared Full Defense this round.
     /// Cleared at start of next round. Grants AB bonus to all defences.</summary>
     public bool IsFullDefense { get; set; }
@@ -253,6 +312,156 @@ public sealed class CombatEntity
     /// Maximum is the AB of the character's highest combat skill.
     /// Costs 5 CP to activate, lasts until end of round.</summary>
     public int ChakraBoostThisRound { get; set; }
+
+    // ---- Actions (reset every round) -------------------------------------
+    //
+    // Rules (Actions in Combat): each turn you get 1 Standard action (which
+    // can be swapped for a third Supplemental) and 2 Supplemental actions.
+    // A reflexive action is not a separate pool: it's a Standard or
+    // Supplemental spent outside your own turn (e.g. a Reflexive Casting
+    // jutsu), drawn from the same pools.
+    //
+    // Actions are resource pools: ActionsPerTurn is the allowance (GM can
+    // change it per entity), ActionsLeft is what remains this round. The
+    // Standard→Supplemental swap is automatic — spending a Supplemental with
+    // none left takes the Standard instead (StandardSwapped records it).
+
+    public ActionPool ActionsPerTurn { get; set; } = ActionPool.Default();
+    public ActionPool ActionsLeft { get; set; } = ActionPool.Default();
+
+    /// <summary>True once this round's Standard was used as a Supplemental.</summary>
+    public bool StandardSwapped { get; set; }
+
+    /// <summary>
+    /// Spends one action of the given kind. Returns null on success, or a
+    /// refusal message. A Supplemental falls back to the Standard when none
+    /// are left.
+    /// </summary>
+    public string? TrySpend(ActionKind kind)
+    {
+        switch (kind)
+        {
+            case ActionKind.Standard:
+                if (ActionsLeft.Standard <= 0)
+                    return StandardSwapped
+                        ? $"{Name}'s Standard action was already used as a Supplemental."
+                        : $"{Name} has no Standard action left.";
+                ActionsLeft.Standard--;
+                return null;
+
+            case ActionKind.Supplemental:
+                if (ActionsLeft.Supplemental > 0) { ActionsLeft.Supplemental--; return null; }
+                if (ActionsLeft.Standard > 0)
+                {
+                    ActionsLeft.Standard--;
+                    StandardSwapped = true;
+                    return null;
+                }
+                return $"{Name} has no Supplemental (or Standard to swap) left.";
+
+        }
+        return "Unknown action type.";
+    }
+
+    // ---- Movement (reset every round) ------------------------------------
+    //
+    // Rules (Movement):
+    //   Sprint (Standard action): 1 shift + an (Athletics vs TN 0) SDC.
+    //   Quick step (Supplemental action): 1 automatic shift, but -3 CM on
+    //     later Athletics rolls this round and 1 shift off any Sprint.
+    //   Crossing into an adjacent zone costs (1 + Border) shifts; moving
+    //   around inside a zone is free.
+    //
+    // Movement actions generate shifts into a balance; moving spends them.
+    // Quick-step penalties stack per quick step: each one is -3 on Sprint
+    // rolls made after it and 1 shift off every Sprint this round, so the
+    // total doesn't depend on the order they were taken in.
+
+    /// <summary>Quick steps taken this round.</summary>
+    public int QuickSteps { get; set; }
+
+    /// <summary>Sprint rolls made this round.</summary>
+    public List<SprintRoll> Sprints { get; set; } = new();
+
+    /// <summary>GM adjustment to this round's movement shifts (Sprint
+    /// jutsu, rulings, knock-backs…). May be negative.</summary>
+    public int MovementAdjustment { get; set; }
+
+    /// <summary>Shifts already used crossing borders this round.</summary>
+    public int MovementSpent { get; set; }
+
+    /// <summary>Shifts generated by this round's quick steps and Sprints.</summary>
+    public int MovementFromActions =>
+        QuickSteps + Sprints.Sum(sp => Math.Max(0, sp.Shifts - QuickSteps));
+
+    /// <summary>Total shifts generated this round.</summary>
+    public int MovementShifts => Math.Max(0, MovementFromActions + MovementAdjustment);
+
+    /// <summary>Shifts still available to spend on movement.</summary>
+    public int MovementRemaining => Math.Max(0, MovementShifts - MovementSpent);
+
+    /// <summary>Refills action pools and clears movement for a new round.</summary>
+    public void ResetForRound()
+    {
+        ActionsLeft = ActionsPerTurn.Clone();
+        StandardSwapped = false;
+        QuickSteps = 0;
+        Sprints.Clear();
+        MovementAdjustment = 0;
+        MovementSpent = 0;
+    }
+}
+
+public enum ActionKind { Standard, Supplemental }
+
+/// <summary>A count of each action type — used for both the per-turn
+/// allowance and what's left this round.</summary>
+public sealed class ActionPool
+{
+    /// <summary>Default allowance per the rules: 1 Standard, 2 Supplementals.</summary>
+    public const int DefaultStandard = 1, DefaultSupplemental = 2;
+
+    public int Standard { get; set; }
+    public int Supplemental { get; set; }
+
+    public static ActionPool Default() => new()
+    {
+        Standard = DefaultStandard,
+        Supplemental = DefaultSupplemental,
+    };
+
+    public ActionPool Clone() => new() { Standard = Standard, Supplemental = Supplemental };
+
+    public int Get(ActionKind kind) => kind == ActionKind.Standard ? Standard : Supplemental;
+
+    public void Set(ActionKind kind, int value)
+    {
+        value = Math.Max(0, value);
+        if (kind == ActionKind.Standard) Standard = value;
+        else Supplemental = value;
+    }
+}
+
+public sealed record CombatLogEntry
+{
+    public int Round { get; init; }
+    public required string Text { get; init; }
+    public DateTimeOffset At { get; init; }
+}
+
+/// <summary>One Sprint roll: Athletics + 4dF (faces -3/0/+3) + modifier,
+/// against TN 0, scaled down (÷10, rounded down).</summary>
+public sealed record SprintRoll
+{
+    public required int[] Dice { get; init; }
+    public int Athletics { get; init; }
+    /// <summary>Circumstance modifier (-3 per quick step taken before the roll).</summary>
+    public int Modifier { get; init; }
+    public int Total { get; init; }
+    /// <summary>Scaled-down result: floor(Total / 10).</summary>
+    public int Sdc { get; init; }
+    /// <summary>1 + SDC, never below 0 (before quick-step reductions).</summary>
+    public int Shifts { get; init; }
 }
 
 // ---------------------------------------------------------------------------
@@ -356,6 +565,9 @@ public sealed record MeleePair
 /// </summary>
 public sealed class CombatSession
 {
+    /// <summary>Maximum number of entities that may occupy one zone.</summary>
+    public const int MaxEntitiesPerZone = 16;
+
     public required string Id { get; init; }
     public required string Name { get; set; }
     public string? Description { get; set; }
@@ -418,6 +630,154 @@ public sealed class CombatSession
             .Where(p => p.EntityIdA == entityId || p.EntityIdB == entityId)
             .Select(p => p.EntityIdA == entityId ? p.EntityIdB : p.EntityIdA);
 
+    /// <summary>
+    /// Advances CurrentInitiativeIndex past anyone who has been Taken Out
+    /// (or removed), marking them as having acted. Stops at the first entity
+    /// still able to act, or at the end of the order.
+    /// </summary>
+    public void SkipUnableToAct()
+    {
+        while (CurrentInitiativeIndex >= 0 &&
+               CurrentInitiativeIndex < InitiativeOrder.Count)
+        {
+            var eid = InitiativeOrder[CurrentInitiativeIndex].EntityId;
+            if (Entities.TryGetValue(eid, out var e) && !e.IsTakenOut) return;
+            if (e is not null) e.HasActedThisRound = true;
+            CurrentInitiativeIndex++;
+        }
+    }
+
+    /// <summary>
+    /// Inserts a late-joining entity into the fixed initiative order at the
+    /// position its score earns. If it lands before the current actor it has
+    /// missed its turn this round, and the current index shifts so the same
+    /// entity keeps acting.
+    /// </summary>
+    public void InsertIntoInitiative(CombatEntity entity)
+    {
+        var entry = new InitiativeEntry
+        {
+            EntityId          = entity.Id,
+            Name              = entity.Name,
+            Score             = entity.InitiativeScore,
+            AthleticsTiebreak = entity.AthleticsTiebreak,
+        };
+
+        // First position whose entry ranks strictly below the newcomer
+        var index = InitiativeOrder.FindIndex(x =>
+            x.Score < entry.Score ||
+            (x.Score == entry.Score && x.AthleticsTiebreak < entry.AthleticsTiebreak));
+        if (index < 0) index = InitiativeOrder.Count;
+
+        InitiativeOrder.Insert(index, entry);
+
+        if (index <= CurrentInitiativeIndex)
+        {
+            CurrentInitiativeIndex++;
+            entity.HasActedThisRound = true;
+        }
+    }
+
+    /// <summary>
+    /// Removes an entity from the initiative order, keeping the current
+    /// actor pointer on the right entry.
+    /// </summary>
+    public void RemoveFromInitiative(string entityId)
+    {
+        var index = InitiativeOrder.FindIndex(x => x.EntityId == entityId);
+        if (index < 0) return;
+        InitiativeOrder.RemoveAt(index);
+        if (index < CurrentInitiativeIndex) CurrentInitiativeIndex--;
+        // If the removed entity was acting, the next one in line is now at
+        // the same index; skip anyone who can't act.
+        SkipUnableToAct();
+    }
+
+    /// <summary>Rolls and outcomes, oldest first (for export later).</summary>
+    public List<CombatLogEntry> Log { get; set; } = new();
+
+    public void AddLog(string text) =>
+        Log.Add(new CombatLogEntry { Round = Round, Text = text, At = DateTimeOffset.UtcNow });
+
+    /// <summary>Entity whose turn it is, or null outside an active round.</summary>
+    public string? CurrentEntityId =>
+        Phase == CombatPhase.Active &&
+        CurrentInitiativeIndex >= 0 && CurrentInitiativeIndex < InitiativeOrder.Count
+            ? InitiativeOrder[CurrentInitiativeIndex].EntityId
+            : null;
+
+    // ---- Movement costs ------------------------------------------------------
+
+    private static readonly (int dx, int dy)[] Steps = { (0, -1), (1, 0), (0, 1), (-1, 0) };
+
+    /// <summary>
+    /// Shifts needed to step from <paramref name="from"/> into the adjacent
+    /// zone <paramref name="to"/>: 1 + Border. Each zone stores its own
+    /// side of the shared edge; if the two sides disagree the higher one
+    /// wins. Returns null when either side is -1 (impassable).
+    /// </summary>
+    public static int? EdgeCost(CombatZone from, CombatZone to)
+    {
+        int dx = to.Position.X - from.Position.X;
+        int dy = to.Position.Y - from.Position.Y;
+        (int a, int b) = (dx, dy) switch
+        {
+            (0, -1) => (from.BorderNorth, to.BorderSouth),
+            (1, 0)  => (from.BorderEast,  to.BorderWest),
+            (0, 1)  => (from.BorderSouth, to.BorderNorth),
+            (-1, 0) => (from.BorderWest,  to.BorderEast),
+            _       => (-1, -1), // not adjacent
+        };
+        if (a < 0 || b < 0) return null;
+        return 1 + Math.Max(a, b);
+    }
+
+    /// <summary>
+    /// Cheapest total border cost of moving between two zones, stepping
+    /// north/south/east/west only. Null if there is no route.
+    /// </summary>
+    public int? CheapestMoveCost(CombatZone from, CombatZone to)
+    {
+        if (from.Id == to.Id) return 0;
+        var byPos = Zones.ToDictionary(z => (z.Position.X, z.Position.Y));
+        var dist  = new Dictionary<string, int> { [from.Id] = 0 };
+        var done  = new HashSet<string>();
+        var queue = new PriorityQueue<CombatZone, int>();
+        queue.Enqueue(from, 0);
+
+        while (queue.TryDequeue(out var z, out var d))
+        {
+            if (!done.Add(z.Id)) continue;
+            if (z.Id == to.Id) return d;
+            foreach (var (dx, dy) in Steps)
+            {
+                if (!byPos.TryGetValue((z.Position.X + dx, z.Position.Y + dy), out var n)) continue;
+                if (done.Contains(n.Id)) continue;
+                var cost = EdgeCost(z, n);
+                if (cost is null) continue;
+                var nd = d + cost.Value;
+                if (dist.TryGetValue(n.Id, out var old) && old <= nd) continue;
+                dist[n.Id] = nd;
+                queue.Enqueue(n, nd);
+            }
+        }
+        return null;
+    }
+
+    /// <summary>The zone directly next to <paramref name="zone"/> in a
+    /// direction (N/E/S/W), or null at the map edge.</summary>
+    public CombatZone? Neighbour(CombatZone zone, char dir)
+    {
+        var (dx, dy) = dir switch
+        {
+            'N' => (0, -1), 'E' => (1, 0), 'S' => (0, 1), 'W' => (-1, 0),
+            _ => (0, 0),
+        };
+        if (dx == 0 && dy == 0) return null;
+        return Zones.FirstOrDefault(z =>
+            z.Position.X == zone.Position.X + dx && z.Position.Y == zone.Position.Y + dy);
+    }
+
     public bool AreInMelee(string entityIdA, string entityIdB)
         => MeleePairs.Any(p =>
             (p.EntityIdA == entityIdA && p.EntityIdB == entityIdB) ||
@@ -436,6 +796,7 @@ public sealed class CombatSession
             entity.HasActedThisRound = false;
             entity.IsFullDefense = false;
             entity.ChakraBoostThisRound = 0;
+            entity.ResetForRound();
         }
 
         MeleePairs.Clear();

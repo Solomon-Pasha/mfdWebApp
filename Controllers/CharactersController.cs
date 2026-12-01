@@ -104,6 +104,8 @@ public sealed class CharactersController : ControllerBase
         };
 
         ApplySkillsAndDerivedFields(character, request.Skills, request.IsCivilian);
+        ApplyCondition(character, request.PhysicalStressBoxes, request.MentalStressBoxes, request.CurrentChakra);
+        ApplyAspects(character, request.Aspects);
 
         var entity = CharacterMapper.ToEntity(character);
         var skillRows = CharacterMapper.BuildSkillRows(character.Id, character.Skills, skillNameToId).ToList();
@@ -159,6 +161,8 @@ public sealed class CharactersController : ControllerBase
         character.UpdatedAt = DateTimeOffset.UtcNow;
 
         ApplySkillsAndDerivedFields(character, request.Skills, request.IsCivilian);
+        ApplyCondition(character, request.PhysicalStressBoxes, request.MentalStressBoxes, request.CurrentChakra);
+        ApplyAspects(character, request.Aspects);
 
         // Replace skill rows: remove all existing, insert new set.
         _db.CharacterSkills.RemoveRange(entity.CharacterSkills);
@@ -225,6 +229,69 @@ public sealed class CharactersController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// Applies the sheet's editable condition: which stress boxes are
+    /// checked and current chakra (CP). Runs after the derived fields so
+    /// box counts and max chakra already reflect the new skill ranks.
+    /// Null means "leave as is". Extra marks beyond the track's box count
+    /// are ignored. Current chakra may go negative (chakra exhaustion,
+    /// rules: Chakra) but is capped at the pool's max.
+    /// </summary>
+    private static void ApplyCondition(
+        Character character,
+        List<bool>? physicalBoxes,
+        List<bool>? mentalBoxes,
+        int? currentChakra)
+    {
+        CopyMarks(character.PhysicalStress, physicalBoxes);
+        CopyMarks(character.MentalStress, mentalBoxes);
+
+        if (character.Chakra is not null)
+        {
+            if (currentChakra.HasValue)
+                character.Chakra.CurrentChakra = currentChakra.Value;
+            character.Chakra.CurrentChakra = Math.Min(character.Chakra.CurrentChakra, character.Chakra.MaxChakra);
+        }
+    }
+
+    /// <summary>
+    /// Replaces the sheet's own aspects (high concept, trouble…) with the
+    /// given names, in order. Blank and duplicate names are dropped. An
+    /// aspect whose name is unchanged keeps its id, so anything referring
+    /// to it stays valid. Null leaves the aspects alone.
+    /// </summary>
+    private static void ApplyAspects(Character character, List<string>? names)
+    {
+        if (names is null) return;
+        var existing = character.Aspects
+            .GroupBy(a => a.Name, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        var cleaned = names
+            .Select(n => n.Trim())
+            .Where(n => n.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        character.Aspects.Clear();
+        foreach (var name in cleaned)
+        {
+            character.Aspects.Add(existing.TryGetValue(name, out var kept) ? kept : new Aspect
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Name = name,
+                Source = AspectSource.Character,
+                AttachedTo = character.Id,
+            });
+        }
+    }
+
+    private static void CopyMarks(StressTrack track, List<bool>? marks)
+    {
+        if (marks is null) return;
+        for (var i = 0; i < track.Boxes.Count; i++)
+            track.Boxes[i] = i < marks.Count && marks[i];
+    }
+
     private static void ResizeStressTrack(StressTrack track, int targetBoxCount)
     {
         if (track.Boxes.Count == targetBoxCount) return;
@@ -253,6 +320,14 @@ public sealed record CreateCharacterRequest
     public bool IsCivilian { get; init; }
     public int StartingFatePoints { get; init; } = 3;
     public required Dictionary<string, int> Skills { get; init; }
+
+    // Editable condition (optional — null leaves the stored value alone).
+    public List<bool>? PhysicalStressBoxes { get; init; }
+    public List<bool>? MentalStressBoxes { get; init; }
+    public int? CurrentChakra { get; init; }
+
+    /// <summary>The sheet's own aspects, by name (null = unchanged).</summary>
+    public List<string>? Aspects { get; init; }
 }
 
 public sealed record UpdateCharacterRequest
@@ -260,4 +335,12 @@ public sealed record UpdateCharacterRequest
     public required string Name { get; init; }
     public bool IsCivilian { get; init; }
     public required Dictionary<string, int> Skills { get; init; }
+
+    // Editable condition (optional — null leaves the stored value alone).
+    public List<bool>? PhysicalStressBoxes { get; init; }
+    public List<bool>? MentalStressBoxes { get; init; }
+    public int? CurrentChakra { get; init; }
+
+    /// <summary>The sheet's own aspects, by name (null = unchanged).</summary>
+    public List<string>? Aspects { get; init; }
 }
