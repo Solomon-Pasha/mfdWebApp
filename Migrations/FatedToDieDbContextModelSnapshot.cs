@@ -37,11 +37,50 @@ namespace mfdWeb.Migrations
                     b.ToTable("CharacterAccess");
                 });
 
+            modelBuilder.Entity("FatedToDie.Data.CharacterBranchEntity", b =>
+                {
+                    b.Property<string>("CharacterId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("BaseVersionId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("HeadVersionId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("CharacterId", "Name");
+
+                    b.ToTable("CharacterBranches");
+                });
+
             modelBuilder.Entity("FatedToDie.Data.CharacterEntity", b =>
                 {
                     b.Property<string>("Id")
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
+
+                    b.Property<string>("ActiveBranch")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("main");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("TEXT");
@@ -115,6 +154,58 @@ namespace mfdWeb.Migrations
                     b.HasIndex("SkillId");
 
                     b.ToTable("CharacterSkills");
+                });
+
+            modelBuilder.Entity("FatedToDie.Data.CharacterVersionEntity", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("AuthorId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("BranchName")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CharacterId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ContentHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Message")
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Number")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ParentVersionId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SnapshotJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CharacterId", "Number")
+                        .IsUnique();
+
+                    b.ToTable("CharacterVersions");
                 });
 
             modelBuilder.Entity("FatedToDie.Data.JutsuAccessEntity", b =>
@@ -459,6 +550,17 @@ namespace mfdWeb.Migrations
                     b.Navigation("Character");
                 });
 
+            modelBuilder.Entity("FatedToDie.Data.CharacterBranchEntity", b =>
+                {
+                    b.HasOne("FatedToDie.Data.CharacterEntity", "Character")
+                        .WithMany()
+                        .HasForeignKey("CharacterId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Character");
+                });
+
             modelBuilder.Entity("FatedToDie.Data.CharacterJutsuEntity", b =>
                 {
                     b.HasOne("FatedToDie.Data.CharacterEntity", "Character")
@@ -495,6 +597,17 @@ namespace mfdWeb.Migrations
                     b.Navigation("Character");
 
                     b.Navigation("Skill");
+                });
+
+            modelBuilder.Entity("FatedToDie.Data.CharacterVersionEntity", b =>
+                {
+                    b.HasOne("FatedToDie.Data.CharacterEntity", "Character")
+                        .WithMany()
+                        .HasForeignKey("CharacterId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Character");
                 });
 
             modelBuilder.Entity("FatedToDie.Data.JutsuAccessEntity", b =>

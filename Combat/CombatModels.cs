@@ -121,6 +121,29 @@ public sealed record CombatAspect
 
     /// <summary>Round on which this aspect was created.</summary>
     public int CreatedOnRound { get; set; }
+
+    // ---- Power-up aspects from jutsu (B1/B2) ------------------------------
+
+    /// <summary>Rolls the free tags work on (skill names / group:* tokens);
+    /// null = any roll.</summary>
+    public List<string>? TagSkills { get; set; }
+
+    /// <summary>Free tags refilled to this count each round; null = no refill.</summary>
+    public int? RefreshTags { get; set; }
+
+    /// <summary>Last round it lasts; null = until removed.</summary>
+    public int? ExpiresAfterRound { get; set; }
+
+    public int? SourceJutsuId { get; set; }
+    /// <summary>Entity that cast the jutsu that made it (so the caster can dispel it).</summary>
+    public string? SourceCasterId { get; set; }
+
+    /// <summary>Lost when its holder leaves this zone (Defend the Log).</summary>
+    public string? BoundZoneId { get; set; }
+
+    /// <summary>Tagging it MultiTaggable (≥4) times on one roll costs the
+    /// roller 1 physical stress (Multi-Taggable 4× rule).</summary>
+    public bool StressAtMax { get; set; }
 }
 
 // ---------------------------------------------------------------------------
@@ -222,6 +245,104 @@ public sealed class Consequence
 /// record with in-combat transient state. Multiple entities from different
 /// characters can exist in the same session (e.g. summons, clones).
 /// </summary>
+/// <summary>
+/// A bonus or penalty from a jutsu sitting on a unit (rules: Ninjutsu →
+/// Skill Bonus / Skill Penalty; Buff Stacking). It adds to the roll's total,
+/// never to the rank, so the Aspect Bonus still comes from the unmodified
+/// rank. It targets skills (names or group:* tokens, see SkillMatch) or
+/// every ability of one element.
+/// </summary>
+public sealed class ActiveBuff
+{
+    public required string Id { get; init; }
+    public required string SourceName { get; init; }   // the jutsu that made it
+    public int? JutsuId { get; init; }
+    public required string CasterId { get; init; }
+    public List<string> Skills { get; init; } = new();
+    public string? Element { get; init; }
+    /// <summary>Signed amount; negative = debuff.</summary>
+    public int Bonus { get; set; }
+    /// <summary>Second value the GM can switch to (C4), e.g. while moving.</summary>
+    public int? AltBonus { get; init; }
+    public string? AltLabel { get; init; }
+    public bool UseAlt { get; set; }
+    /// <summary>Signed number of Aspect Bonuses the amount is, when its
+    /// formula was k×AB (for the itemised roll log); null otherwise.</summary>
+    public double? AbK { get; init; }
+    public double? AltAbK { get; init; }
+    /// <summary>"Equal to current armor" buffs follow this armor's rating × ArmorK.</summary>
+    public string? LinkedArmorId { get; init; }
+    public double ArmorK { get; init; } = 1;
+    public int Effect { get; init; }
+    public int CastOnRound { get; init; }
+    /// <summary>Last round it applies; null = the rest of the fight.</summary>
+    public int? ExpiresAfterRound { get; init; }
+    /// <summary>Put on the jutsu's own user by a Skill Bonus / Penalty row
+    /// ("on the caster"), not on whoever it was cast at.</summary>
+    public bool OnUser { get; init; }
+    /// <summary>From a zone effect: held only while inside its zones
+    /// (re-stamped by <see cref="CombatSession.RefreshZoneEffects"/>).</summary>
+    public string? ZoneEffectId { get; init; }
+
+    public bool Applies(AbilityProfile ability) =>
+        Element is not null
+            ? ability.Elements.Contains(Element, StringComparer.OrdinalIgnoreCase)
+            : SkillMatch.Matches(Skills, ability);
+
+    /// <summary>The amount right now (alt value, or linked armor).</summary>
+    public int Current(CombatEntity holder)
+    {
+        if (LinkedArmorId is not null)
+        {
+            var a = holder.Armors.FirstOrDefault(x => x.Id == LinkedArmorId);
+            int v = a is null ? 0 : (int)Math.Ceiling(a.Rating * ArmorK - 1e-9);
+            return Bonus < 0 ? -v : v;
+        }
+        return UseAlt && AltBonus is int alt ? alt : Bonus;
+    }
+
+    public string TargetText => Element is not null ? $"{Element} rolls" : SkillMatch.Describe(Skills);
+
+    /// <summary>AB multiple of <see cref="Current"/>, if it is AB-based.</summary>
+    public double? CurrentAbK => LinkedArmorId is not null ? null : UseAlt && AltBonus is not null ? AltAbK : AbK;
+
+    public string Describe(CombatEntity holder)
+    {
+        int v = Current(holder);
+        return $"{SourceName} {(v >= 0 ? "+" : "")}{v}" + (UseAlt && AltLabel is not null ? $" ({AltLabel})" : "");
+    }
+}
+
+/// <summary>
+/// Armor from a jutsu (rules: Armor). Takes its rating off each hit's
+/// physical stress. Ratings don't stack — the highest applicable one is
+/// used. Ablative armor loses a point per shift it blocks and the jutsu
+/// ends at 0. Physical armor doesn't stop energy attacks unless
+/// <see cref="Energy"/>; armor-piercing attacks halve it (rounded down).
+/// </summary>
+public sealed class ActiveArmor
+{
+    public required string Id { get; init; }
+    public required string SourceName { get; init; }
+    public int? JutsuId { get; init; }
+    public int Rating { get; set; }
+    public bool Ablative { get; init; }
+    public bool Energy { get; init; }
+    public int? ExpiresAfterRound { get; init; }
+    /// <summary>Who cast it (for Breaks Painfully).</summary>
+    public string? CasterId { get; init; }
+    /// <summary>Physical stress the caster takes if it is broken (Breaks
+    /// Painfully; 0 = none).</summary>
+    public int BreakStress { get; init; }
+
+    public string Describe() =>
+        $"{SourceName}: Armor {Rating}{(Ablative ? " (ablative)" : "")}{(Energy ? " vs energy too" : "")}";
+}
+
+/// <summary>A bonus to initiative from a jutsu cast before combat starts
+/// (rules: Initiative; "Affects Initiative" advantage).</summary>
+public sealed record InitiativeBonus(string SourceName, int? JutsuId, int Bonus, string? CasterId = null);
+
 public sealed class CombatEntity
 {
     public required string Id { get; init; }           // unique within session
@@ -282,6 +403,56 @@ public sealed class CombatEntity
 
     /// <summary>Stress waiting on Consequences (see absorb endpoint).</summary>
     public List<PendingStress> PendingStress { get; set; } = new();
+
+    /// <summary>Buffs and debuffs from jutsu currently on this unit.</summary>
+    public List<ActiveBuff> Buffs { get; set; } = new();
+
+    /// <summary>Armor from jutsu on this unit (highest applicable is used).</summary>
+    public List<ActiveArmor> Armors { get; set; } = new();
+
+    /// <summary>Initiative bonuses from jutsu cast before combat started.</summary>
+    public List<InitiativeBonus> InitiativeBonuses { get; set; } = new();
+
+    /// <summary>
+    /// Net buff on a roll of <paramref name="ability"/> and what made it.
+    /// Rules (Buff Stacking): only one buff helps a roll — the strongest,
+    /// as combination stunts aren't built — while every debuff applies.
+    /// </summary>
+    public (int Total, List<string> Parts) BuffTotal(AbilityProfile ability)
+    {
+        var terms = BuffTerms(ability);
+        return (terms.Sum(t => t.Value), terms.Select(t => $"{t.Label} {t.Value:+0;-0}").ToList());
+    }
+
+    /// <summary>The buffs and debuffs on a roll (same stacking as
+    /// <see cref="BuffTotal"/>) as itemised log terms, labelled by source.</summary>
+    public List<RollTerm> BuffTerms(AbilityProfile ability)
+    {
+        var applying = Buffs.Where(b => b.Applies(ability)).Select(b => (b, v: b.Current(this))).ToList();
+        var terms = new List<RollTerm>();
+        var best = applying.Where(x => x.v > 0).OrderByDescending(x => x.v).FirstOrDefault();
+        if (best.b is not null) terms.Add(new RollTerm(BuffLabel(best.b), best.v, best.b.CurrentAbK));
+        foreach (var (b, v) in applying.Where(x => x.v < 0)) terms.Add(new RollTerm(BuffLabel(b), v, b.CurrentAbK));
+        return terms;
+    }
+
+    private static string BuffLabel(ActiveBuff b) =>
+        b.SourceName + (b.UseAlt && b.AltBonus is not null && b.AltLabel is not null ? $", {b.AltLabel}" : "");
+
+    /// <summary>
+    /// The armor that applies to a hit (rules: Armor): highest rating among
+    /// those that stop this kind of attack, halved (rounded down) for
+    /// armor-piercing attacks.
+    /// </summary>
+    public (ActiveArmor? Armor, int Rating) ArmorAgainst(bool energy, bool piercing)
+    {
+        var a = Armors.Where(x => x.Rating > 0 && (!energy || x.Energy))
+                      .OrderByDescending(x => x.Rating).FirstOrDefault();
+        if (a is null) return (null, 0);
+        return (a, piercing ? a.Rating / 2 : a.Rating);
+    }
+
+    public int InitiativeBonusTotal => InitiativeBonuses.Count == 0 ? 0 : InitiativeBonuses.Max(b => b.Bonus);
 
     public StressTrack Track(StressTrackKind kind) =>
         kind == StressTrackKind.Mental ? MentalStress : PhysicalStress;
@@ -498,6 +669,12 @@ public sealed class CombatZone
     public int BorderEast  { get; set; }
     public int BorderWest  { get; set; }
 
+    /// <summary>Zone effects on this zone: every border into or out of it is
+    /// at least this (Bleeding River, Wind Wall)… (set by RefreshZoneEffects)</summary>
+    public int BorderAtLeast { get; set; }
+    /// <summary>…and then this much higher (Flame Wall).</summary>
+    public int BorderAdd { get; set; }
+
     // ---- Contents ---------------------------------------------------------
 
     /// <summary>EntityIds of characters currently in this zone.</summary>
@@ -620,6 +797,68 @@ public sealed class CombatSession
 
     public List<MeleePair> MeleePairs { get; set; } = new();
 
+    // ---- Jutsu on the board (G, I) ------------------------------------------
+
+    public List<ActiveZoneEffect> ZoneEffects { get; set; } = new();
+    public List<ActiveConstruct> Constructs { get; set; } = new();
+
+    /// <summary>
+    /// Re-applies zone effects after anything moves or changes: zone border
+    /// boosts, and zone buffs / debuffs on exactly the units inside (they're
+    /// lost on leaving and gained on entering).
+    /// </summary>
+    public void RefreshZoneEffects()
+    {
+        foreach (var z in Zones) { z.BorderAtLeast = 0; z.BorderAdd = 0; }
+        foreach (var e in Entities.Values) e.Buffs.RemoveAll(b => b.ZoneEffectId is not null);
+        foreach (var fx in ZoneEffects)
+        {
+            foreach (var zid in fx.ZoneIds)
+            {
+                var z = Zones.FirstOrDefault(q => q.Id == zid);
+                if (z is null) continue;
+                z.BorderAtLeast = Math.Max(z.BorderAtLeast, fx.BorderAtLeast);
+                z.BorderAdd = Math.Max(z.BorderAdd, fx.BorderAdd);
+                foreach (var eid in z.EntityIds)
+                {
+                    if (!Entities.TryGetValue(eid, out var e) || e.IsTakenOut) continue;
+                    if (fx.SparesCaster && eid == fx.CasterId) continue;
+                    foreach (var b in fx.Buffs)
+                        e.Buffs.Add(new ActiveBuff
+                        {
+                            Id = Guid.NewGuid().ToString("N"),
+                            SourceName = fx.Name,
+                            JutsuId = fx.JutsuId,
+                            CasterId = fx.CasterId,
+                            Skills = b.Skills.ToList(),
+                            Element = b.Element,
+                            Bonus = b.Bonus,
+                            AbK = b.AbK,
+                            Effect = fx.Effect,
+                            CastOnRound = fx.CastOnRound,
+                            ExpiresAfterRound = fx.ExpiresAfterRound,
+                            ZoneEffectId = fx.Id,
+                        });
+                }
+            }
+        }
+    }
+
+    /// <summary>The barrier a unit is behind against this attacker, if any:
+    /// it shields its protected units in its zone from attackers outside it.</summary>
+    public ActiveConstruct? BarrierFor(CombatEntity target, CombatEntity attacker)
+    {
+        var tz = ZoneOf(target.Id);
+        if (tz is null) return null;
+        return Constructs.FirstOrDefault(c => c.Kind == "barrier" && c.ZoneId == tz.Id
+            && c.ProtectedIds.Contains(target.Id) && !c.ProtectedIds.Contains(attacker.Id)
+            && c.CasterId != attacker.Id);
+    }
+
+    /// <summary>A construct holding this unit in its zone, if any.</summary>
+    public ActiveConstruct? TrapFor(string entityId)
+        => Constructs.FirstOrDefault(c => c.TrappedIds.Contains(entityId) && ZoneOf(entityId)?.Id == c.ZoneId);
+
     // ---- Helpers -----------------------------------------------------------
 
     public CombatZone? ZoneOf(string entityId)
@@ -729,7 +968,62 @@ public sealed class CombatSession
             _       => (-1, -1), // not adjacent
         };
         if (a < 0 || b < 0) return null;
-        return 1 + Math.Max(a, b);
+        // Zone effects raise borders into / out of their zones
+        int border = Math.Max(Math.Max(a, b), Math.Max(from.BorderAtLeast, to.BorderAtLeast))
+                     + Math.Max(from.BorderAdd, to.BorderAdd);
+        return 1 + border;
+    }
+
+    /// <summary>
+    /// Cheapest cost of a movement jutsu's route (H1). Ruling: like a Sprint,
+    /// each zone crossed costs 1 + Border, but up to <paramref name="ignore"/>
+    /// border points are waived in total; walls always stop it. Straight
+    /// routes stay on one row or column. Null if there's no way at all; the
+    /// caller compares the result with the jutsu's zones.
+    /// </summary>
+    public int? JutsuMoveCost(CombatZone from, CombatZone to, int maxSteps, int ignore, bool straight)
+    {
+        if (from.Id == to.Id) return 0;
+        var byPos = Zones.ToDictionary(z => (z.Position.X, z.Position.Y));
+        if (straight)
+        {
+            int dx = Math.Sign(to.Position.X - from.Position.X), dy = Math.Sign(to.Position.Y - from.Position.Y);
+            if (dx != 0 && dy != 0) return null;
+            int steps = 0, borders = 0;
+            var cur = from;
+            while (cur.Id != to.Id)
+            {
+                if (!byPos.TryGetValue((cur.Position.X + dx, cur.Position.Y + dy), out var next)) return null;
+                if (EdgeCost(cur, next) is not int c) return null;
+                steps++; borders += c - 1; cur = next;
+            }
+            return steps + Math.Max(0, borders - ignore);
+        }
+        // Fewest border points to reach each zone in exactly k steps
+        var best = new Dictionary<string, int> { [from.Id] = 0 };
+        int? answer = null;
+        for (int k = 1; k <= Math.Max(1, maxSteps); k++)
+        {
+            var next = new Dictionary<string, int>();
+            foreach (var (zid, b) in best)
+            {
+                var z = Zones.First(q => q.Id == zid);
+                foreach (var (sx, sy) in Steps)
+                {
+                    if (!byPos.TryGetValue((z.Position.X + sx, z.Position.Y + sy), out var n)) continue;
+                    if (EdgeCost(z, n) is not int c) continue;
+                    int nb = b + c - 1;
+                    if (!next.TryGetValue(n.Id, out var old) || nb < old) next[n.Id] = nb;
+                }
+            }
+            best = next;
+            if (best.TryGetValue(to.Id, out var bb))
+            {
+                int cost = k + Math.Max(0, bb - ignore);
+                if (answer is null || cost < answer) answer = cost;
+            }
+        }
+        return answer;
     }
 
     /// <summary>
@@ -764,6 +1058,43 @@ public sealed class CombatSession
         return null;
     }
 
+    /// <summary>
+    /// Line of effect for "Clear Path to Target" / "Clear+Straight Path"
+    /// (rules: Advantages &amp; Disadvantages). <paramref name="all"/> = false:
+    /// a clear path may curve and zigzag, so any route that crosses no wall
+    /// will do. true (straight path — ruling): none of the shortest routes
+    /// (Manhattan steps towards the target) may cross a wall, i.e. no wall
+    /// anywhere between the two zones.
+    /// </summary>
+    public bool PathClear(CombatZone from, CombatZone to, bool all)
+    {
+        if (from.Id == to.Id) return true;
+        if (!all) return CheapestMoveCost(from, to) is not null;
+        var byPos = Zones.ToDictionary(z => (z.Position.X, z.Position.Y));
+        int sx = Math.Sign(to.Position.X - from.Position.X), sy = Math.Sign(to.Position.Y - from.Position.Y);
+        int nx = Math.Abs(to.Position.X - from.Position.X), ny = Math.Abs(to.Position.Y - from.Position.Y);
+        // Count monotone routes: total, and those that cross no wall
+        var total = new double[nx + 1, ny + 1];
+        var free  = new double[nx + 1, ny + 1];
+        total[0, 0] = free[0, 0] = 1;
+        for (int i = 0; i <= nx; i++)
+        for (int j = 0; j <= ny; j++)
+        {
+            if (i == 0 && j == 0) continue;
+            if (!byPos.TryGetValue((from.Position.X + i * sx, from.Position.Y + j * sy), out var here)) continue;
+            void From(int pi, int pj)
+            {
+                if (pi < 0 || pj < 0) return;
+                if (!byPos.TryGetValue((from.Position.X + pi * sx, from.Position.Y + pj * sy), out var prev)) return;
+                total[i, j] += total[pi, pj];
+                if (EdgeCost(prev, here) is not null) free[i, j] += free[pi, pj];
+            }
+            From(i - 1, j);
+            From(i, j - 1);
+        }
+        return all ? free[nx, ny] > 0 && free[nx, ny] >= total[nx, ny] : free[nx, ny] > 0;
+    }
+
     /// <summary>The zone directly next to <paramref name="zone"/> in a
     /// direction (N/E/S/W), or null at the map edge.</summary>
     public CombatZone? Neighbour(CombatZone zone, char dir)
@@ -785,6 +1116,40 @@ public sealed class CombatSession
 
     public void EndRound()
     {
+        // Jutsu effects last through the round they expire on
+        foreach (var entity in Entities.Values)
+        {
+            entity.Buffs.RemoveAll(b => b.ExpiresAfterRound is int last && last <= Round);
+            entity.Armors.RemoveAll(a => a.ExpiresAfterRound is int last && last <= Round);
+            entity.TemporaryAspects.RemoveAll(a => a.ExpiresAfterRound is int last && last <= Round);
+            // Power-up aspects that refill every round (B1)
+            foreach (var a in entity.TemporaryAspects)
+                if (a.RefreshTags is int n)
+                    foreach (var holder in a.Tags.Keys.ToList()) a.Tags[holder] = n;
+            // Buffs linked to armor that broke go with it
+            entity.Buffs.RemoveAll(b => b.LinkedArmorId is { } id && entity.Armors.All(x => x.Id != id));
+        }
+
+        // Zone effects and constructs end with their duration
+        foreach (var fx in ZoneEffects.Where(f => f.ExpiresAfterRound is int last && last <= Round).ToList())
+        {
+            ZoneEffects.Remove(fx);
+            foreach (var z in Zones) z.ZoneAspects.RemoveAll(a => fx.AspectIds.Contains(a.Id));
+            AddLog($"{fx.Name} fades from {fx.ZoneLabel}.");
+        }
+        foreach (var c in Constructs.Where(c => c.ExpiresAfterRound is int last && last <= Round).ToList())
+        {
+            Constructs.Remove(c);
+            AddLog($"{c.Name} dissolves.");
+        }
+        foreach (var z in Zones)
+        {
+            z.ZoneAspects.RemoveAll(a => a.ExpiresAfterRound is int last && last <= Round);
+            foreach (var a in z.ZoneAspects)
+                if (a.RefreshTags is int n)
+                    foreach (var holder in a.Tags.Keys.ToList()) a.Tags[holder] = n;
+        }
+
         SceneAspects.RemoveAll(a => a.IsFragile);
         foreach (var zone in Zones)
             zone.ZoneAspects.RemoveAll(a => a.IsFragile);
@@ -800,8 +1165,81 @@ public sealed class CombatSession
         }
 
         MeleePairs.Clear();
+        RefreshZoneEffects();
         Round++;
         CurrentInitiativeIndex = 0;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Jutsu on the board: zone effects (G) and constructs (I)
+// ---------------------------------------------------------------------------
+
+/// <summary>A cast zone effect (JutsuEffects.cs → ZoneEffectDef).</summary>
+public sealed class ActiveZoneEffect
+{
+    public required string Id { get; init; }
+    public required string Name { get; init; }
+    public int? JutsuId { get; init; }
+    public required string CasterId { get; init; }
+    public List<string> ZoneIds { get; init; } = new();
+    /// <summary>"B3, B4" — for the log.</summary>
+    public string ZoneLabel { get; init; } = "";
+    /// <summary>Aspects it put on its zones (removed with it).</summary>
+    public List<string> AspectIds { get; init; } = new();
+    public int BorderAtLeast { get; init; }
+    public int BorderAdd { get; init; }
+    public List<ZoneBuff> Buffs { get; init; } = new();
+    public bool SparesCaster { get; init; }
+    public int HazardStress { get; init; }
+    /// <summary>Total the hazard attacks with (level + bonus); null = none.</summary>
+    public int? HazardAttack { get; init; }
+    public string? HazardDefence { get; init; }
+    public int Effect { get; init; }
+    public int CastOnRound { get; init; }
+    public int? ExpiresAfterRound { get; init; }
+}
+
+/// <summary>A worked-out buff of a zone effect.</summary>
+public sealed record ZoneBuff(List<string> Skills, string? Element, int Bonus, double? AbK = null);
+
+/// <summary>
+/// A lasting construct (rules: Durability; Attacking Objects). Its stress
+/// track has Durability boxes; attacks must beat TN 10 × Durability to
+/// damage it. A barrier shields its protected units (in its zone) from
+/// attackers outside; trapped units can't leave its zone while it stands.
+/// A "persistent" construct marks the jutsu as up: using it again is free.
+/// </summary>
+public sealed class ActiveConstruct
+{
+    public required string Id { get; init; }
+    public required string Name { get; init; }
+    public int? JutsuId { get; init; }
+    public required string CasterId { get; init; }
+    public required string ZoneId { get; init; }
+    public string Kind { get; init; } = "barrier";
+    public int Durability { get; init; }
+    public int Tn => 10 * Durability;
+    public bool[] Boxes { get; init; } = Array.Empty<bool>();
+    public List<string> ProtectedIds { get; init; } = new();
+    public List<string> TrappedIds { get; init; } = new();
+    public int? ExpiresAfterRound { get; init; }
+
+    /// <summary>
+    /// Marks stress the "high lethality" way (box for that stress or the next
+    /// empty one to the right, plus every empty box to its left). Returns the
+    /// box marked (1-based), or null if it breaks.
+    /// </summary>
+    public int? TakeStress(int amount)
+    {
+        if (amount <= 0) return 0;
+        for (int i = Math.Max(0, amount - 1); i < Boxes.Length; i++)
+        {
+            if (Boxes[i]) continue;
+            for (int j = 0; j <= i; j++) Boxes[j] = true;
+            return i + 1;
+        }
+        return null;
     }
 }
 

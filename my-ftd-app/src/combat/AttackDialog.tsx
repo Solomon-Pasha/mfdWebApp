@@ -10,21 +10,29 @@
 //     attack, and "Undefended" = TN 0)
 //   • aspect invokes for each side (InvokePicker: +AB each, free tag or
 //     1 FP) — the defender only when it actually rolls
-//   • other modifiers (consequence penalties…), Weapon rating, and for
+//   • which consequences hurt each side's roll (ConsequencePicker:
+//     −½ / −1 / −2 × AB), other modifiers, Weapon rating, and for
 //     maneuvers the aspect to place
+// The result shows each roll itemised (RollDetail.breakdown), as logged.
 // The server re-checks all of this, rolls 4dF for both sides and applies
 // the result. Stress that overflows a track can be resolved from here.
+// Movement jutsu that move their target (Great Breakthrough) ask where a
+// hit pushes it; a barrier round the target (Whirlwind Barrier) takes the
+// hit instead (TN 10 × Durability); a persistent jutsu (Water Whip) costs
+// no CP while it is up. The server re-checks all of it.
 // ---------------------------------------------------------------------------
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  ab, cpAt, defenceOptions, inRange, itemKey, itemName, rangeAt, rangeText, refOf,
+  ab, advRollMods, buffTotal, clampEffect, cpAt, defenceOptions, effectLevels, inRange, itemKey, itemName, moveReach, rangeAt, rangeText, refOf, weaponAt,
   type AbilityItem,
 } from "./abilities";
 import type {
-  AttackResult, CombatAspect, CombatEntity, CombatZone, EntityAbilities, RollDetail,
+  ActiveConstruct, AttackResult, CombatAspect, CombatEntity, CombatZone, EntityAbilities, RollDetail,
 } from "./types";
-import InvokePicker, { invokeOptions, invokeTotals, type InvokeRef } from "./InvokePicker";
+import AdvOptions from "./AdvOptions";
+import ConsequencePicker from "./ConsequencePicker";
+import InvokePicker, { cyclePick, invokeOptions, invokeTotals, type InvokeOption, type InvokePicks, type InvokeRef } from "./InvokePicker";
 
 export interface AttackRequestBody {
   ability: { kind: "skill" | "jutsu"; name?: string; jutsuId?: number };
@@ -39,8 +47,17 @@ export interface AttackRequestBody {
   aspectText: string | null;
   aspectFragile: boolean;
   reflexive: boolean;
+  /** Elemental source nearby (Elemental Requirement / −10 strain). */
+  elementSource: boolean;
+  /** GM: a conditional attack bonus / malus applies. */
+  condition: boolean;
+  /** Movement "target" jutsu: where a hit pushes the target. */
+  pushZoneId?: string | null;
   attackerInvokes: InvokeRef[];
   defenderInvokes: InvokeRef[];
+  /** Consequence ids the GM rules hurt each side's roll. */
+  attackerConsequences?: string[];
+  defenderConsequences?: string[];
 }
 
 interface AttackDialogProps {
@@ -59,6 +76,10 @@ interface AttackDialogProps {
   sceneAspects: CombatAspect[];
   attackerZone: CombatZone | null;
   targetZone: CombatZone | null;
+  /** Every zone (push reach). */
+  zones?: CombatZone[];
+  /** Constructs on the board (barriers, persistent jutsu). */
+  constructs?: ActiveConstruct[];
   onRoll: (body: AttackRequestBody) => Promise<AttackResult>;
   onResolveStress: (entityId: string) => void;
   onClose: () => void;
@@ -69,13 +90,14 @@ const UNDEFENDED = "__none__";
 export default function AttackDialog({
   attacker, target, item, maneuver, distance, sameZone, reflexive,
   targetAbilities, targetAbilitiesError, sceneAspects, attackerZone, targetZone,
-  onRoll, onResolveStress, onClose,
+  onRoll, onResolveStress, onClose, zones = [], constructs = [],
 }: AttackDialogProps) {
   const p = item.profile;
   const isJutsu = item.kind === "jutsu";
   const ambush = p.attackKinds.includes("Ambush");
 
-  const [effect, setEffect] = useState(1);
+  const [effectPick, setEffect] = useState(p.minEffect ?? 1);
+  const effect = clampEffect(p, effectPick);
   const [defKey, setDefKey] = useState<string | null>(null);
   const [atkMod, setAtkMod] = useState("0");
   const [defMod, setDefMod] = useState("0");
@@ -83,18 +105,21 @@ export default function AttackDialog({
   const [cap, setCap] = useState("");
   const [aspectText, setAspectText] = useState(ambush ? "Flat-Footed" : "");
   const [fragile, setFragile] = useState(ambush);
+  const [source, setSource] = useState(false);
+  const [condition, setCondition] = useState(false);
+  const [pushTo, setPushTo] = useState("");
+  // "Creates Aspect" attacks place an aspect on a hit, like a maneuver
+  const placesAspect = maneuver || !!p.adv?.createsAspect;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AttackResult | null>(null);
-  const [atkPicks, setAtkPicks] = useState<Set<string>>(new Set());
-  const [defPicks, setDefPicks] = useState<Set<string>>(new Set());
+  const [atkPicks, setAtkPicks] = useState<InvokePicks>(new Map());
+  const [defPicks, setDefPicks] = useState<InvokePicks>(new Map());
+  const [atkConseq, setAtkConseq] = useState<string[]>([]);
+  const [defConseq, setDefConseq] = useState<string[]>([]);
 
-  const toggle = (set: React.Dispatch<React.SetStateAction<Set<string>>>) => (key: string) =>
-    set(prev => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key); else next.add(key);
-      return next;
-    });
+  const toggle = (set: React.Dispatch<React.SetStateAction<InvokePicks>>) => (o: InvokeOption) =>
+    set(prev => cyclePick(prev, o));
 
   const options = useMemo(
     () => (targetAbilities ? defenceOptions(targetAbilities, p, sameZone) : []),
@@ -116,19 +141,35 @@ export default function AttackDialog({
   const isSelf = attacker.id === target.id;
   const range = rangeAt(p, effect);
   const rangeOk = inRange(range, distance, isSelf);
-  const cp = isJutsu ? cpAt(p, effect) : 0;
+  // Persistent jutsu already up: no CP (server: alreadyUp)
+  const persistentUp = isJutsu && p.effects?.construct?.kind === "persistent"
+    && constructs.some(c => c.kind === "persistent" && c.casterId === attacker.id && c.jutsuId === (item.kind === "jutsu" ? item.jutsu.jutsuId : null));
+  const cp = isJutsu && !persistentUp ? cpAt(p, effect, source) : 0;
+  // A barrier round the target takes the hit (server: BarrierFor)
+  const barrier = constructs.find(c => c.kind === "barrier" && c.zoneId === targetZone?.id
+    && c.protectedIds.includes(target.id) && !c.protectedIds.includes(attacker.id) && c.casterId !== attacker.id) ?? null;
+  // Push on hit (movement who = target)
+  const pushDef = p.effects?.movement?.who === "target" ? p.effects.movement : null;
+  const pushOptions = pushDef && targetZone && !maneuver
+    ? moveReach(zones, targetZone, p, pushDef, effect).filter(z => z.id !== targetZone.id) : [];
   const chakraOk = cp <= attacker.chakraCurrent;
-  const defaultWeapon = p.weapon + (isJutsu && !maneuver ? effect : 0);
+  const defaultWeapon = weaponAt(p, effect) + (isJutsu && !maneuver ? effect : 0);
   const chosen = options.find(o => itemKey(o.item) === defKey) ?? null;
   const counters = !!chosen && chosen.meleeExchange && !p.noCounter && !maneuver && !target.isFullDefense;
+  // Buffs on each side (strongest buff + every debuff) — the server adds the same
+  const atkBuff = buffTotal(attacker, p);
+  const defBuff = chosen ? buffTotal(target, chosen.item.profile) : null;
+  // Block Bonus rows on the defending jutsu (server: AdvRollMods)
+  const defAdv = chosen ? advRollMods(chosen.item.profile.adv?.defenceMods, chosen.item.profile.minEffect ?? 1, chosen.item.profile.rank, false) : null;
+  const chosenProfile = chosen?.item.profile ?? null;
   const atkOptions = useMemo(
-    () => invokeOptions(attacker, target, sceneAspects, [attackerZone, targetZone]),
-    [attacker, target, sceneAspects, attackerZone, targetZone]);
+    () => invokeOptions(attacker, target, sceneAspects, [attackerZone, targetZone], p),
+    [attacker, target, sceneAspects, attackerZone, targetZone, p]);
   const defOptions = useMemo(
-    () => invokeOptions(target, attacker, sceneAspects, [attackerZone, targetZone]),
-    [attacker, target, sceneAspects, attackerZone, targetZone]);
+    () => invokeOptions(target, attacker, sceneAspects, [attackerZone, targetZone], chosenProfile),
+    [attacker, target, sceneAspects, attackerZone, targetZone, chosenProfile]);
   const atkInv = invokeTotals(atkOptions, atkPicks, p.rank);
-  const defInv = invokeTotals(defOptions, chosen ? defPicks : new Set(), chosen?.item.profile.rank ?? 0);
+  const defInv = invokeTotals(defOptions, chosen ? defPicks : new Map(), chosen?.item.profile.rank ?? 0);
   const fateOk = atkInv.fp <= attacker.fatePoints && defInv.fp <= target.fatePoints;
   const canRoll = !busy && !result && rangeOk && chakraOk && fateOk && defKey !== null;
 
@@ -146,11 +187,16 @@ export default function AttackDialog({
         defenderModifier: parseInt(defMod) || 0,
         weapon: weapon.trim() === "" ? null : parseInt(weapon) || 0,
         stressCap: cap.trim() === "" ? null : Math.max(0, parseInt(cap) || 0),
-        aspectText: maneuver ? aspectText.trim() || null : null,
+        aspectText: placesAspect ? aspectText.trim() || null : null,
         aspectFragile: fragile,
         reflexive,
+        elementSource: source,
+        condition,
+        pushZoneId: pushOptions.some(z => z.id === pushTo) ? pushTo : null,
         attackerInvokes: atkInv.chosen.map(o => o.ref),
         defenderInvokes: defInv.chosen.map(o => o.ref),
+        attackerConsequences: atkConseq,
+        defenderConsequences: chosen ? defConseq : [],
       });
       setResult(res);
     } catch (err) {
@@ -176,6 +222,7 @@ export default function AttackDialog({
             rolls {isJutsu ? `Lv ${p.rank}` : p.rank} · {p.attackKinds.join("/")} · {p.action}
             {reflexive ? " · reflexive" : ""}
           </span>
+          {atkBuff.parts.length > 0 && <span style={d.buffLine}>buffs: {atkBuff.parts.join(", ")}</span>}
         </div>
 
         <div style={{ ...d.check, color: rangeOk ? "#5CA88A" : "#D94A4A" }}>
@@ -187,10 +234,11 @@ export default function AttackDialog({
             {isJutsu && (
               <label style={d.label}>
                 Effect
-                <select style={d.select} value={effect} onChange={e => setEffect(parseInt(e.target.value))}>
-                  {Array.from({ length: p.maxEffect }, (_, i) => i + 1).map(lv => (
+                <select style={d.select} value={effect} disabled={!!p.adv?.staticEffect}
+                  onChange={e => setEffect(parseInt(e.target.value))}>
+                  {effectLevels(p).map(lv => (
                     <option key={lv} value={lv}>
-                      {lv} — {cpAt(p, lv)} CP{p.rangeByEffect?.length ? ` · ${rangeText(rangeAt(p, lv))}` : ""}
+                      {lv} — {cpAt(p, lv, source)} CP{p.rangeByEffect?.length ? ` · ${rangeText(rangeAt(p, lv))}` : ""}
                     </option>
                   ))}
                 </select>
@@ -209,9 +257,10 @@ export default function AttackDialog({
                   {options.map(o => (
                     <option key={itemKey(o.item)} value={itemKey(o.item)}>
                       {itemName(o.item)} ({o.item.profile.rank}
-                      {target.isFullDefense ? ` +${ab(o.item.profile.rank)} full def.` : ""})
+                      {target.isFullDefense ? ` +${ab(o.item.profile.rank)} full def.` : ""}
+                      {(() => { const b = buffTotal(target, o.item.profile); return b.total ? ` ${b.total > 0 ? "+" : ""}${b.total} buffs` : ""; })()})
                       {o.meleeExchange && !p.noCounter && !maneuver && !target.isFullDefense ? " — counterattacks" : ""}
-                      {o.item.kind === "jutsu" && o.item.profile.cpPerEffect.length ? ` — ${cpAt(o.item.profile, 1)} CP` : ""}
+                      {o.item.kind === "jutsu" && o.item.profile.cpPerEffect.length ? ` — ${cpAt(o.item.profile, o.item.profile.minEffect ?? 1)} CP` : ""}
                     </option>
                   ))}
                   <option value={UNDEFENDED}>Undefended (TN 0)</option>
@@ -222,6 +271,8 @@ export default function AttackDialog({
                   Nothing {target.name} has can be rolled against a {p.attackKinds.join("/")} attack.
                 </span>
               )}
+              {defBuff && defBuff.parts.length > 0 && <span style={d.buffLine}>buffs: {defBuff.parts.join(", ")}</span>}
+              {defAdv && defAdv.parts.length > 0 && <span style={d.buffLine}>{defAdv.parts.join(", ")}</span>}
               {counters && (
                 <span style={d.muted}>If {attacker.name} rolls lower, {target.name} counterattacks.</span>
               )}
@@ -242,6 +293,10 @@ export default function AttackDialog({
                 rank={chosen.item.profile.rank}
                 onToggle={toggle(setDefPicks)}
               />
+            )}
+            <ConsequencePicker roller={attacker} rank={p.rank} picked={atkConseq} onChange={setAtkConseq} />
+            {chosen && (
+              <ConsequencePicker roller={target} rank={chosen.item.profile.rank} picked={defConseq} onChange={setDefConseq} />
             )}
 
             <div style={d.grid}>
@@ -269,9 +324,30 @@ export default function AttackDialog({
               )}
             </div>
 
-            {maneuver && (
+            {isJutsu && (
+              <AdvOptions profile={p} effect={effect} reflexive={reflexive}
+                source={source} onSource={setSource} condition={condition} onCondition={setCondition} />
+            )}
+
+            {persistentUp && <span style={d.muted}>{p.name} is already up — no CP this time.</span>}
+            {barrier && (
+              <span style={d.warn}>
+                {target.name} is inside {barrier.name}: the attack hits the barrier (TN {barrier.tn}, {barrier.boxes.filter(b => !b).length}/{barrier.boxes.length} boxes left), not {target.name}.
+              </span>
+            )}
+            {pushDef && !maneuver && (
               <label style={d.label}>
-                Aspect to place on {target.name}
+                On a hit, push {target.name} to
+                <select style={d.input} value={pushTo} onChange={e => setPushTo(e.target.value)}>
+                  <option value="">— stay put —</option>
+                  {pushOptions.map(z => <option key={z.id} value={z.id}>{z.label}</option>)}
+                </select>
+              </label>
+            )}
+
+            {placesAspect && (
+              <label style={d.label}>
+                Aspect to place on {target.name}{!maneuver ? " if it hits (Creates Aspect)" : ""}
                 <input style={d.input} value={aspectText} placeholder={`e.g. "Temporarily Blind"`}
                   onChange={e => setAspectText(e.target.value)} />
                 <span style={d.inline}>
@@ -295,8 +371,11 @@ export default function AttackDialog({
               {result.hit ? "Hit" : "Miss"} by {Math.abs(result.attacker.total - (result.defender?.total ?? 0))}
               {" "}→ {result.shifts} shift{result.shifts === 1 ? "" : "s"}
               {!result.maneuver && result.hit && result.weapon ? ` + Weapon:${result.weapon}` : ""}
+              {result.armorBlocked ? ` − ${result.armorName ?? "armor"} ${result.armorBlocked}` : ""}
             </div>
             <p style={d.summary}>{result.summary.split(". ").slice(1).join(". ") || result.summary}</p>
+            {result.barrier && <p style={d.summary}>Barrier: {result.barrier}</p>}
+            {result.pushedTo && <p style={d.summary}>{target.name} pushed to {result.pushedTo}.</p>}
             {result.targetOverflow && (
               <button style={d.secondary} onClick={() => onResolveStress(target.id)}>
                 Resolve {target.name}'s stress…
@@ -329,7 +408,7 @@ export default function AttackDialog({
   );
 }
 
-function RollLine({ roll, who }: { roll: RollDetail; who: string }) {
+export function RollLine({ roll, who }: { roll: RollDetail; who: string }) {
   return (
     <>
       <div style={d.rollLine}>
@@ -340,9 +419,11 @@ function RollLine({ roll, who }: { roll: RollDetail; who: string }) {
         </span>
         <b style={d.rollTotal}>{roll.total}</b>
       </div>
+      {roll.breakdown && <div style={d.invokeLine}>{roll.breakdown}</div>}
       {roll.invokes?.length > 0 && (
         <div style={d.invokeLine}>invoked {roll.invokes.join(", ")}</div>
       )}
+      {roll.buff && <div style={d.invokeLine}>buff {roll.buff}</div>}
     </>
   );
 }
@@ -369,6 +450,7 @@ const d: Record<string, React.CSSProperties> = {
   },
   abilityLine: { display: "flex", flexDirection: "column" },
   abilityName: { fontFamily: cond, fontSize: "16px", color: "#D9774A" },
+  buffLine: { fontFamily: mono, fontSize: "11px", color: "#5CA88A" },
   check: { fontFamily: mono, fontSize: "11px" },
   label: { display: "flex", flexDirection: "column", gap: "0.25rem", fontFamily: cond, fontSize: "13px", color: "#8C8A7E" },
   small: { display: "flex", flexDirection: "column", gap: "0.2rem", fontFamily: cond, fontSize: "12px", color: "#8C8A7E" },
@@ -406,3 +488,5 @@ const d: Record<string, React.CSSProperties> = {
   },
   disabled: { opacity: 0.45, cursor: "default" },
 };
+
+export const attackDialogStyles = d;

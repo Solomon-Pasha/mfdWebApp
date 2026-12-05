@@ -10,7 +10,7 @@
 // ---------------------------------------------------------------------------
 
 import * as PIXI from "pixi.js";
-import type { CardinalDir, CombatEntity, CombatZone } from "./types";
+import type { ActiveConstruct, ActiveZoneEffect, CardinalDir, CombatEntity, CombatZone } from "./types";
 import { sharedBorder } from "./movement";
 
 // ── Tile dimensions ──────────────────────────────────────────────────────────
@@ -46,9 +46,16 @@ export const COL = {
   moveFar:          0xD97A4A,   // orange — costs more shifts than are left / not their turn
   // Targeting: zones within an ability's range
   rangeFill:        0xD9774A,
+  // Area targeting: what the hovered tile would catch
+  splash:           0xE8483A,
   // Zone borders drawn on the board
   borderMark:       0xD9A44A,   // amber — border > 0 (costs extra shifts)
   borderWall:       0xD94A4A,   // red — impassable
+  // Jutsu on the board: zone effects (mist, wind walls, hazards), constructs
+  zoneEffect:       0x6FA8C9,   // pale blue — zone effect tint
+  zoneHazard:       0xC9A04A,   // ochre — zone effect that hurts
+  construct:        0x8FD0E0,   // cyan — barrier ring
+  constructBroken:  0x5C5A50,
   activeTurn:       0xE8C27A,   // marker under the entity whose turn it is
   selected:         0xE8C27A,   // outline on the entity being moved
 } as const;
@@ -143,6 +150,32 @@ export function drawZoneHighlights(g: PIXI.Graphics, zones: CombatZone[], colour
     g.poly([cx, cy - TH / 2, cx + TW / 2, cy, cx, cy + TH / 2, cx - TW / 2, cy])
       .fill({ color: colour, alpha: 0.13 })
       .stroke({ color: colour, width: 1.5, alpha: 0.45 });
+  }
+}
+
+/**
+ * Area-attack splash preview: fills the zone the AOE would cover (below the
+ * cubes, in `ground`) and rings every unit it would catch (above the cubes,
+ * in `rings`). Grey when the spot can't be picked (out of range, nobody to
+ * hit). Pass zone null and no boxes to clear.
+ */
+export function drawSplash(
+  ground: PIXI.Graphics, rings: PIXI.Graphics,
+  zone: CombatZone | null, boxes: Box[], ok: boolean,
+): void {
+  ground.clear();
+  rings.clear();
+  const colour = ok ? COL.splash : COL.moveInvalid;
+  if (zone) {
+    const cx = isoX(zone.position.x, zone.position.y);
+    const cy = isoY(zone.position.x, zone.position.y);
+    ground.poly([cx, cy - TH / 2, cx + TW / 2, cy, cx, cy + TH / 2, cx - TW / 2, cy])
+      .fill({ color: colour, alpha: ok ? 0.26 : 0.1 })
+      .stroke({ color: colour, width: 2.5, alpha: 0.9 });
+  }
+  for (const b of boxes) {
+    rings.roundRect(b.x0 - 3, b.y0 - 3, b.x1 - b.x0 + 6, b.y1 - b.y0 + 6, 4)
+      .stroke({ color: colour, width: 2 });
   }
 }
 
@@ -464,4 +497,61 @@ export function redrawTiles(
   drawBorders(g, zones);
 
   world.addChildAt(g, 0);
+}
+
+/**
+ * Jutsu on the board (combat.md → Zone effects / Constructs). Zone effects
+ * tint their zones (ochre when they hurt); barriers draw an inset diamond
+ * ring with "Name ■■□" (its stress track) at the tile's top corner;
+ * persistent jutsu (Water Whip) just get a label. `ground` sits below the
+ * cubes, `labels` above them. Several on one zone stack their labels.
+ */
+export function drawBoardJutsu(
+  ground: PIXI.Graphics, labels: PIXI.Container,
+  zones: CombatZone[], effects: ActiveZoneEffect[], constructs: ActiveConstruct[],
+): void {
+  ground.clear();
+  for (const c of labels.removeChildren()) c.destroy();
+  const byId = new Map(zones.map(z => [z.id, z]));
+  const stack = new Map<string, number>();
+  const label = (z: CombatZone, text: string, colour: number) => {
+    const n = stack.get(z.id) ?? 0;
+    stack.set(z.id, n + 1);
+    const t = new PIXI.Text({
+      text,
+      style: { fontFamily: "'IBM Plex Mono', monospace", fontSize: 9, fill: colour, align: "center" },
+    });
+    t.anchor.set(0.5, 1);
+    t.x = isoX(z.position.x, z.position.y);
+    t.y = isoY(z.position.x, z.position.y) - TH / 2 - 2 - n * 11;
+    labels.addChild(t);
+  };
+  const diamond = (z: CombatZone, inset: number) => {
+    const cx = isoX(z.position.x, z.position.y), cy = isoY(z.position.x, z.position.y);
+    const w = TW / 2 - inset, h = TH / 2 - inset / 2;
+    return [cx, cy - h, cx + w, cy, cx, cy + h, cx - w, cy];
+  };
+
+  for (const e of effects) {
+    const hurts = e.hazardStress > 0 || e.hazardAttack != null;
+    const colour = hurts ? COL.zoneHazard : COL.zoneEffect;
+    e.zoneIds.forEach((id, i) => {
+      const z = byId.get(id);
+      if (!z) return;
+      ground.poly(diamond(z, 0)).fill({ color: colour, alpha: 0.16 }).stroke({ color: colour, width: 1, alpha: 0.5 });
+      if (i === 0) label(z, e.name, colour);
+    });
+  }
+  for (const c of constructs) {
+    const z = byId.get(c.zoneId);
+    if (!z) continue;
+    if (c.kind === "barrier") {
+      const left = c.boxes.filter(b => !b).length;
+      const colour = left > 0 ? COL.construct : COL.constructBroken;
+      ground.poly(diamond(z, 10)).stroke({ color: colour, width: 2.5, alpha: 0.85 });
+      label(z, `${c.name} ${c.boxes.map(b => (b ? "■" : "□")).join("")}`, colour);
+    } else {
+      label(z, c.name, COL.construct);
+    }
+  }
 }

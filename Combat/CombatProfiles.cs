@@ -33,6 +33,20 @@
 //   Casting Speed "Supplemental" → costs a Supplemental action
 //   Type         Attack/Maneuver attack (Melee if range ≤ -1, else Ranged);
 //                Block defends against Ranged
+//
+// Cast effects (buffs, power-up aspects, armor, initiative) come from the
+// "effects" block in FeaturesJson — see JutsuEffects.cs. A jutsu with
+// effects and no atk:/def: tags is cast on units instead of rolled.
+// Elements of an ability come from elem:* tags plus the jutsu's Element.
+//
+// Effect range (effectSpec): "ab_times" = min … round(multiplier × AB) + plus,
+// capped; "fixed" = one Effect; the AB is the jutsu level's unless abSkill
+// names a skill. Per-level lists (strain, range, weapons) start at the
+// minimum Effect, so index 0 is Effect 0 for sheets that allow it.
+// Rows that scale with Effect carry valuePerLevel (zones, weapon rating).
+//
+// Armor: Fire jutsu and trait:Energy attacks are energy (physical armor
+// doesn't stop them); Lightning jutsu and trait:ArmorPiercing halve armor.
 // ---------------------------------------------------------------------------
 
 using System.Text.Json;
@@ -93,18 +107,114 @@ public sealed record AbilityProfile
 
     public JutsuType? JutsuType { get; init; }
 
-    /// <summary>Highest Effect that can be cast: the jutsu's AB, capped by
-    /// the number of costed levels.</summary>
+    /// <summary>Highest Effect that can be cast (effect range, capped by the
+    /// number of costed levels).</summary>
     public int MaxEffect { get; init; }
+
+    /// <summary>Lowest Effect (0 for sheets like "0 to AB"; usually 1).</summary>
+    public int MinEffect { get; init; } = 1;
+
+    /// <summary>Weapons rating per Effect (index 0 = MinEffect); null if fixed.</summary>
+    public int[]? WeaponByEffect { get; init; }
+
+    // Durability (rules: Jutsu Design → Durability; Attacking Objects), from
+    // the jutsu's Durability row: a formula, else a per-Effect table, else a
+    // fixed number of boxes. Anything that makes an object is at least 1.
+    public EffectFormula? DurabilityFormula { get; init; }
+    public int[]? DurabilityByEffect { get; init; }
+    public int Durability { get; init; }
+
+    /// <summary>Energy attack — physical armor doesn't stop it.</summary>
+    public bool Energy { get; init; }
+
+    /// <summary>Halves the target's armor (Lightning, armor-piercing).</summary>
+    public bool ArmorPiercing { get; init; }
 
     /// <summary>Chakra cost per Effect level (index 0 = Effect 1).</summary>
     public int[] CpPerEffect { get; init; } = Array.Empty<int>();
 
+    /// <summary>Strain per Effect level (index 0 = MinEffect), for time-of-use
+    /// discounts; empty on older sheets.</summary>
+    public int[] StrainPerEffect { get; init; } = Array.Empty<int>();
+
+    /// <summary>What its Advantage / Disadvantage rows do (JutsuAdvantages.cs).</summary>
+    public JutsuAdvantages? Adv { get; init; }
+
+    /// <summary>Elements this ability belongs to (elem:* tags, jutsu element).
+    /// Element buffs apply to rolls of matching abilities.</summary>
+    public List<string> Elements { get; init; } = new();
+
+    /// <summary>What casting it does to units; null if it's only rolled.</summary>
+    public CombatEffectsSpec? Effects { get; init; }
+
+    /// <summary>Who an area attack hits (AOE row); null = one target.</summary>
+    public AreaSpec? Area { get; init; }
+
+    /// <summary>Turns the jutsu's Duration row lasts (1 turn = 3 s); null if unknown.</summary>
+    public double? DurationTurns { get; init; }
+
+    private int Index(int effect, int length) => Math.Clamp(effect - MinEffect, 0, length - 1);
+
     public int RangeAt(int effect) =>
-        RangeByEffect is { Length: > 0 } r ? r[Math.Clamp(effect, 1, r.Length) - 1] : Range;
+        RangeByEffect is { Length: > 0 } r ? r[Index(effect, r.Length)] : Range;
 
     public int CpAt(int effect) =>
-        CpPerEffect.Length == 0 ? 0 : CpPerEffect[Math.Clamp(effect, 1, CpPerEffect.Length) - 1];
+        CpPerEffect.Length == 0 ? 0 : CpPerEffect[Index(effect, CpPerEffect.Length)];
+
+    /// <summary>Whether a nearby source of its element makes it cheaper
+    /// (rules: At Time of Use → Available Elemental Source, −10 strain; not
+    /// for jutsu that already took Elemental Requirement).</summary>
+    public bool SourceDiscount => Kind == "jutsu" && Elements.Count > 0 && Adv?.ElementalRequirement != true;
+
+    /// <summary>CP at an Effect, with the −10 strain elemental source discount
+    /// when <paramref name="source"/> applies. Strain is floored at 5 (1 CP).</summary>
+    public int CpAt(int effect, bool source)
+    {
+        int cp = CpAt(effect);
+        if (!source || !SourceDiscount || cp == 0) return cp;
+        if (StrainPerEffect.Length > 0)
+        {
+            int strain = StrainPerEffect[Index(effect, StrainPerEffect.Length)];
+            return (int)Math.Ceiling(Math.Max(5, strain - 10) / 5.0);
+        }
+        return Math.Max(1, cp - 2);   // no strain list: 10 strain = 2 CP
+    }
+
+    public int WeaponAt(int effect) =>
+        WeaponByEffect is { Length: > 0 } w ? w[Index(effect, w.Length)] : Weapon;
+
+    /// <summary>Durability of the object the jutsu makes at this Effect
+    /// (stress boxes; TN 10 per point). Formulas use the caster's jutsu
+    /// level (<see cref="Rank"/>) for level / AB.</summary>
+    public int DurabilityAt(int effect) => Math.Max(1,
+        DurabilityFormula is { } f ? f.Eval(effect, Rank)
+        : DurabilityByEffect is { Length: > 0 } d ? d[Index(effect, d.Length)]
+        : Durability);
+
+    /// <summary>The Effect actually cast: within MinEffect … MaxEffect, and
+    /// always the highest for Static Effect jutsu.</summary>
+    public int ClampEffect(int effect) => Adv?.StaticEffect == true
+        ? Math.Max(MinEffect, MaxEffect)
+        : Math.Clamp(effect, MinEffect, Math.Max(MinEffect, MaxEffect));
+}
+
+/// <summary>
+/// Who an area attack / maneuver hits (rules: Jutsu Design → AOE).
+///   "zone"    everyone in one zone in range (friendly fire — the GM unticks)
+///   "melee"   a target plus everyone in melee with it
+///   "targets" up to MaxTargets units in range
+/// One attack roll; each target defends on its own.
+/// </summary>
+public sealed record AreaSpec
+{
+    public string Mode { get; init; } = "zone";
+    public int? MaxTargets { get; init; }
+    /// <summary>Max targets per Effect (index 0 = MinEffect) for scaling rows.</summary>
+    public int[]? MaxTargetsByEffect { get; init; }
+    /// <summary>"Excludes user + melee": the caster's melee partners aren't caught.</summary>
+    public bool ExcludeMelee { get; init; }
+    /// <summary>"Selective": units in the area may be left out.</summary>
+    public bool Selective { get; init; }
 }
 
 public static class CombatProfiles
@@ -191,6 +301,7 @@ public static class CombatProfiles
             Kind = "skill",
             Name = name,
             Rank = rank,
+            Elements = ElementsFromTags(tags),
             Range = range,
             AttackKinds = atk,
             DefendsAgainst = def,
@@ -206,10 +317,13 @@ public static class CombatProfiles
 
     // ── Jutsu ───────────────────────────────────────────────────────────────
 
-    public static AbilityProfile ForJutsu(JutsuEntity j, int level)
+    /// <param name="rankOf">The caster's rank in a skill, for sheets whose
+    /// Effect range uses another skill's AB (e.g. Medical Ninjutsu).</param>
+    public static AbilityProfile ForJutsu(JutsuEntity j, int level, Func<string, int>? rankOf = null)
     {
         var tags = ParseStrings(j.TagsJson);
-        var rows = ParseRows(j.FeaturesJson);
+        var features = ParseFeatures(j.FeaturesJson);
+        var rows = features?.Rows ?? new();
         var cp = ParseInts(j.CpPerLevelJson);
 
         var rangeRow = rows.FirstOrDefault(r => Is(r, "Range"));
@@ -217,41 +331,76 @@ public static class CombatProfiles
         int? tagRange = RangeFromTags(tags);
         int range;
         if (tagRange is not null) range = tagRange.Value;
+        else if (IntsPerLevel(rangeRow) is { Length: > 0 } zones)
+        {
+            rangeByEffect = zones;
+            range = zones[0];
+        }
         else if (rangeRow?.StrainPerLevel is { Length: > 0 } per)
         {
+            // Older sheets: per-level strain only, at (zones + 2) × 20
             rangeByEffect = per.Select(s => s / 20 - 2).ToArray();
             range = rangeByEffect[0];
         }
         else if (rangeRow?.Strain is int st) range = st / 20 - 2;
         else range = j.Type == FatedToDie.Common.JutsuType.Attack ? 0 : -2; // rules defaults
 
-        bool area = rows.Any(r => Is(r, "AOE") &&
-            Regex.IsMatch(r.Value ?? r.Label ?? "", @"\bzones?\b", RegexOptions.IgnoreCase));
+        var aoeRow = rows.FirstOrDefault(r => Is(r, "AOE"));
+        var areaSpec = AreaFrom(aoeRow, tags);
+        bool area = areaSpec?.Mode == "zone";
+
+        // Cast-on-units jutsu (buffs, power-ups, armor) don't attack or block
+        // unless their tags say so
+        var adv = JutsuAdvantages.From(rows);
+        var sheetEffects = CombatEffectsSpec.FromFeatures(j.FeaturesJson);
+        // Skill Bonus rows on a jutsu that otherwise only attacks are a cast
+        // effect too, but only make it cast-only when nothing says it rolls
+        bool rolls = tags.Any(t => t.StartsWith("atk:") || t.StartsWith("def:"))
+                     || j.Type is FatedToDie.Common.JutsuType.Attack or FatedToDie.Common.JutsuType.Maneuver or FatedToDie.Common.JutsuType.Block;
+        var effects = sheetEffects is not null || !rolls ? adv.Apply(sheetEffects) : sheetEffects;
+        // Push-on-hit and persistent attacks (Water Whip) still roll
+        bool castOnly = sheetEffects?.Cast == true || (effects is not null && !rolls && effects.Cast);
 
         var atk = KindsFrom(tags, "atk:");
-        if (atk.Count == 0 && j.Type is FatedToDie.Common.JutsuType.Attack or FatedToDie.Common.JutsuType.Maneuver)
+        if (atk.Count == 0 && !castOnly && j.Type is FatedToDie.Common.JutsuType.Attack or FatedToDie.Common.JutsuType.Maneuver)
             atk.Add(area ? AttackKind.Area : range <= -1 ? AttackKind.Melee : AttackKind.Ranged);
 
         var def = KindsFrom(tags, "def:");
-        if (def.Count == 0 && j.Type == FatedToDie.Common.JutsuType.Block)
+        if (def.Count == 0 && !castOnly && j.Type == FatedToDie.Common.JutsuType.Block)
             def.Add(AttackKind.Ranged);
 
+        // Durability row; a sheet from before the merge may still carry its
+        // formula on the construct effect instead
+        var durRow = rows.FirstOrDefault(r => Is(r, "Durability"));
+        var durByEffect = durRow?.Formula is null ? IntsPerLevel(durRow) : null;
+        var durFixed = LeadingInt(durRow?.Value) ?? 0;
+        var durFormula = durRow?.Formula
+            ?? (durByEffect is null && durFixed <= 0 ? sheetEffects?.Construct?.Durability : null);
+
+        var weaponsRow = rows.FirstOrDefault(r => Is(r, "Weapons") || Is(r, "Weapon"));
+        var weaponByEffect = IntsPerLevel(weaponsRow);
         var weapon = WeaponFromTags(tags)
-            ?? rows.Where(r => Is(r, "Weapons") || Is(r, "Weapon"))
-                   .Select(r => LeadingInt(r.Value)).FirstOrDefault(v => v is not null)
+            ?? weaponByEffect?.FirstOrDefault()
+            ?? LeadingInt(weaponsRow?.Value)
             ?? 0;
 
-        bool noCounter = tags.Contains("trait:NoCounter")
-            || j.Type == FatedToDie.Common.JutsuType.Maneuver   // maneuvers can't be counterattacked
-            || rows.Any(r => (r.Label ?? r.Value ?? "").Contains("counterattack", StringComparison.OrdinalIgnoreCase))
-            || (j.FeaturesJson?.Contains("counterattack", StringComparison.OrdinalIgnoreCase) ?? false);
+        // "Disallows counterattack" etc. come through adv; a plain text match
+        // used to catch "Allows same-zone counterattack" too
+        bool noCounter = tags.Contains("trait:NoCounter") || adv.NoCounter
+            || j.Type == FatedToDie.Common.JutsuType.Maneuver;  // maneuvers can't be counterattacked
 
         bool supplemental = rows.Any(r => Is(r, "Casting Speed") &&
             (r.Value ?? "").Contains("Supplemental", StringComparison.OrdinalIgnoreCase));
 
+        var elements = ElementsFromTags(tags);
+        if (j.Element != FatedToDie.Common.JutsuElement.None && !elements.Contains(j.Element.ToString()))
+            elements.Add(j.Element.ToString());
+
+        var durationRow = rows.FirstOrDefault(r => Is(r, "Duration"));
+
         var combatAtk = atk.Where(CombatKinds.Contains).ToList();
-        int maxEffect = Ab(level);
-        if (cp.Length > 0) maxEffect = Math.Min(maxEffect, cp.Length);
+        var (minEffect, maxEffect) = EffectRange(features?.EffectSpec, level, rankOf);
+        if (cp.Length > 0) maxEffect = Math.Min(maxEffect, minEffect + cp.Length - 1);
 
         return new AbilityProfile
         {
@@ -267,6 +416,7 @@ public static class CombatProfiles
             Counters = tags.Contains("trait:Counter"),
             NoCounter = noCounter,
             Combat = j.Type != FatedToDie.Common.JutsuType.Utility
+                     || castOnly
                      || atk.Concat(def).Any(CombatKinds.Contains),
             CanAttack = j.Type != FatedToDie.Common.JutsuType.Maneuver &&
                         combatAtk.Any(k => !ManeuverOnlyKinds.Contains(k)),
@@ -274,8 +424,22 @@ public static class CombatProfiles
                           combatAtk.Any(ManeuverOnlyKinds.Contains),
             Action = supplemental ? ActionKind.Supplemental : ActionKind.Standard,
             JutsuType = j.Type,
-            MaxEffect = Math.Max(1, maxEffect),
+            MaxEffect = Math.Max(minEffect, maxEffect),
+            MinEffect = minEffect,
+            WeaponByEffect = WeaponFromTags(tags) is null ? weaponByEffect : null,
+            DurabilityFormula = durFormula,
+            DurabilityByEffect = durByEffect,
+            Durability = durFixed,
             CpPerEffect = cp,
+            Elements = elements,
+            Energy = tags.Contains("trait:Energy") || elements.Contains("Fire"),
+            ArmorPiercing = tags.Contains("trait:ArmorPiercing") || elements.Contains("Lightning") || adv.ArmorPiercing,
+            Effects = effects,
+            Area = castOnly || (combatAtk.Count == 0) || areaSpec is null ? null
+                 : areaSpec with { ExcludeMelee = adv.ExcludeMelee, Selective = adv.Selective },
+            StrainPerEffect = ParseInts(j.StrainPerLevelJson),
+            Adv = adv,
+            DurationTurns = DurationTurns(durationRow?.Value),
         };
     }
 
@@ -305,6 +469,94 @@ public static class CombatProfiles
         return null;
     }
 
+    /// <summary>
+    /// Lowest and highest castable Effect from the sheet's effect range
+    /// (rules: Jutsu Design — "1 to AB" by default; sheets also use ½AB,
+    /// 1.5AB, 2AB, AB+4, a fixed Effect, "0 to AB" and caps like "max 3").
+    /// </summary>
+    public static (int Min, int Max) EffectRange(EffectSpecJson? spec, int level, Func<string, int>? rankOf)
+    {
+        if (spec is null) return (1, Ab(level));
+        int min = spec.Min is 0 ? 0 : 1;
+        if (string.Equals(spec.RangeType, "fixed", StringComparison.OrdinalIgnoreCase))
+        {
+            int f = Math.Max(0, spec.Fixed ?? 1);
+            return (f, f);
+        }
+        int sourceRank = !string.IsNullOrWhiteSpace(spec.AbSkill) && rankOf is not null ? rankOf(spec.AbSkill!) : level;
+        int max = Ab(sourceRank);
+        if (string.Equals(spec.RangeType, "ab_times", StringComparison.OrdinalIgnoreCase))
+        {
+            double m = spec.Multiplier is > 0 ? spec.Multiplier.Value : 1;
+            double raw = m * Ab(sourceRank);
+            max = string.Equals(spec.Rounding, "up", StringComparison.OrdinalIgnoreCase)
+                ? (int)Math.Ceiling(raw - 1e-9) : (int)Math.Floor(raw + 1e-9);
+            max += spec.Plus ?? 0;
+        }
+        if (spec.Cap is int cap && cap > 0) max = Math.Min(max, cap);
+        return (min, Math.Max(min, max));
+    }
+
+    /// <summary>
+    /// Reads the AOE row: "entire zone" / "zones" → zone; "target + melee" →
+    /// melee; "N specific targets" → targets. A row that scales with Effect
+    /// uses its description, or its numeric values as target counts. An
+    /// atk:Area tag with no AOE row means the whole zone.
+    /// </summary>
+    private static AreaSpec? AreaFrom(FeatureRow? row, IReadOnlyCollection<string> tags)
+    {
+        var text = $"{row?.Value} {row?.Label}";
+        if (row?.ValuePerLevel is { Count: > 0 } vals)
+            text += " " + string.Join(" ", vals.Select(v => v.ToString()));
+        if (row is not null)
+        {
+            if (Regex.IsMatch(text, @"\bzones?\b", RegexOptions.IgnoreCase)) return new AreaSpec { Mode = "zone" };
+            if (Regex.IsMatch(text, @"\+\s*melee|in melee", RegexOptions.IgnoreCase)) return new AreaSpec { Mode = "melee" };
+            var m = Regex.Match(text, @"(\d+)\s+(specific\s+)?targets", RegexOptions.IgnoreCase);
+            if (m.Success) return new AreaSpec { Mode = "targets", MaxTargets = int.Parse(m.Groups[1].Value) };
+            if (row.StrainPerLevel is { Length: > 0 } && IntsPerLevel(row) is { Length: > 0 } counts)
+                return new AreaSpec { Mode = "targets", MaxTargets = counts[0], MaxTargetsByEffect = counts };
+            if (row.StrainPerLevel is { Length: > 0 }) return new AreaSpec { Mode = "zone" };
+        }
+        return tags.Contains("atk:Area") ? new AreaSpec { Mode = "zone" } : null;
+    }
+
+    /// <summary>Integer values per Effect level on a row (valuePerLevel), if any.</summary>
+    private static int[]? IntsPerLevel(FeatureRow? row)
+    {
+        if (row?.ValuePerLevel is not { Count: > 0 } vals) return null;
+        var ints = new List<int>();
+        foreach (var v in vals)
+        {
+            if (v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n)) ints.Add(n);
+            else if (v.ValueKind == JsonValueKind.String && LeadingInt(v.GetString()) is int m) ints.Add(m);
+            else return null;
+        }
+        return ints.ToArray();
+    }
+
+    private static List<string> ElementsFromTags(IEnumerable<string> tags) =>
+        tags.Where(t => t.StartsWith("elem:", StringComparison.Ordinal))
+            .Select(t => t["elem:".Length..]).Distinct().ToList();
+
+    /// <summary>
+    /// Duration row label → combat turns, mirroring TIME_LADDER in the
+    /// frontend's jutsuCalc.ts (1 turn = 3 s). Only the rungs that matter in
+    /// a fight are listed; anything longer counts as the whole fight.
+    /// </summary>
+    private static double? DurationTurns(string? label)
+    {
+        if (string.IsNullOrWhiteSpace(label)) return null;
+        var l = label.ToLowerInvariant();
+        if (l.StartsWith("an instant")) return 0.033;
+        if (l.StartsWith("seconds"))    return 1;
+        if (l.StartsWith("half a minute")) return 10;
+        if (l.StartsWith("a minute"))   return 20;
+        if (l.StartsWith("several minutes")) return 63;
+        if (l.StartsWith("10 minutes")) return 200;
+        return double.PositiveInfinity;
+    }
+
     private static int? WeaponFromTags(IEnumerable<string> tags)
     {
         foreach (var t in tags)
@@ -331,11 +583,40 @@ public static class CombatProfiles
         public string? Value { get; set; }
         public int? Strain { get; set; }
         public int[]? StrainPerLevel { get; set; }
+        /// <summary>Value per Effect level (zones, boxes, weapon rating, text).</summary>
+        public List<JsonElement>? ValuePerLevel { get; set; }
+        /// <summary>Advantage / disadvantage preset id (JutsuAdvantages.cs).</summary>
+        public string? Preset { get; set; }
+        /// <summary>Preset params (skills, amount, who) for Skill Bonus / Penalty.</summary>
+        public JsonElement? Params { get; set; }
+        /// <summary>Durability row in formula mode (k×Effect, level÷k, k×AB, flat).</summary>
+        public EffectFormula? Formula { get; set; }
+    }
+
+    /// <summary>effectSpec in FeaturesJson (lib/jutsuCalc.ts → EffectSpec).</summary>
+    public sealed class EffectSpecJson
+    {
+        public string? RangeType { get; set; }
+        public double? Multiplier { get; set; }
+        public string? Rounding { get; set; }
+        public int? Plus { get; set; }
+        public int? Min { get; set; }
+        public int? Cap { get; set; }
+        public int? Fixed { get; set; }
+        public string? AbSkill { get; set; }
     }
 
     private sealed class Features
     {
         public List<FeatureRow>? Rows { get; set; }
+        public EffectSpecJson? EffectSpec { get; set; }
+    }
+
+    private static Features? ParseFeatures(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try { return JsonSerializer.Deserialize<Features>(json, Lenient); }
+        catch (JsonException) { return null; }
     }
 
     private static readonly JsonSerializerOptions Lenient = new()
@@ -346,13 +627,6 @@ public static class CombatProfiles
 
     private static bool Is(FeatureRow r, string key) =>
         string.Equals(r.Key, key, StringComparison.OrdinalIgnoreCase);
-
-    private static List<FeatureRow> ParseRows(string? json)
-    {
-        if (string.IsNullOrWhiteSpace(json)) return new();
-        try { return JsonSerializer.Deserialize<Features>(json, Lenient)?.Rows ?? new(); }
-        catch (JsonException) { return new(); }
-    }
 
     public static List<string> ParseStrings(string? json)
     {

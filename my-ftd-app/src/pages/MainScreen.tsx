@@ -4,10 +4,13 @@
 //   Tab 0 — Characters (CharacterList)
 //   Tab 1 — Skills     (SkillCreator)
 //   Tab 2 — Jutsu      (JutsuCreator)
+//   Tab 3 — Combat     (start a new combat)
+// The active tab lives in the URL (?tab=combat) so other pages can link
+// straight back to a tab, e.g. combat setup's back link.
 // ---------------------------------------------------------------------------
 
 import { useState } from "react";
-import { useNavigate } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import CharacterList from "./CharacterList";
 import SkillList from "./SkillList";
 import JutsuList from "./JutsuList";
@@ -27,7 +30,11 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 
 export default function MainScreen({ apiBaseUrl = "/api" }: MainScreenProps) {
-  const [activeTab, setActiveTab] = useState<Tab>("characters");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tabParam = searchParams.get("tab");
+  const activeTab: Tab = TABS.some(t => t.id === tabParam) ? (tabParam as Tab) : "characters";
+  const setActiveTab = (tab: Tab) =>
+    setSearchParams(tab === "characters" ? {} : { tab }, { replace: true });
   const [skillsRefreshKey] = useState(0);
   const [jutsuRefreshKey] = useState(0);
   const { user, logout } = useAuth();

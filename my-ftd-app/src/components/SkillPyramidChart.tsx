@@ -7,8 +7,10 @@
 // A tier is drawn in red when it fails either pyramid check for that tier:
 //   1. fewer entries than the tier directly above it, or
 //   2. fewer than (top − N + 1) entries, counted from the highest tier.
-// AB 1 (ranks 1–9) is shown for completeness but never flagged — the rules
-// treat it as unlimited. Hovering a bar lists the names in that tier.
+// AB 1 (ranks 1–9) is unlimited in the rules, so it is never flagged and is
+// always drawn one longer than AB 2 with an "∞" count, whatever is actually
+// in it — the pyramid's base is never the limiting tier. Hovering a bar
+// lists the names in that tier.
 // ---------------------------------------------------------------------------
 
 import { aspectBonusForRank } from "../lib/skillData";
@@ -42,7 +44,9 @@ export default function SkillPyramidChart({ entries }: { entries: PyramidEntry[]
     const t = tiers.get(ab);
     return t ? t.skills.length + t.jutsu.length : 0;
   };
-  const maxCount = Math.max(...Array.from(tiers.keys(), countAt));
+  // AB 1's bar is nominal: one longer than AB 2 (see header).
+  const baseCount = countAt(2) + 1;
+  const maxCount = Math.max(baseCount, ...Array.from(tiers.keys(), (ab) => (ab === 1 ? 0 : countAt(ab))));
 
   const rows = [];
   for (let ab = topAB; ab >= 1; ab--) {
@@ -59,10 +63,16 @@ export default function SkillPyramidChart({ entries }: { entries: PyramidEntry[]
           +{ab}
         </span>
         <div style={{ ...styles.track, outline: fails ? `1px solid ${FAIL_COLOR}` : "none" }}>
-          <div style={{ ...styles.segment, width: pct(tier.skills.length), background: SKILL_COLOR }} />
-          <div style={{ ...styles.segment, width: pct(tier.jutsu.length), background: JUTSU_COLOR }} />
+          {ab === 1 ? (
+            <div style={{ ...styles.segment, width: pct(baseCount), background: SKILL_COLOR }} />
+          ) : (
+            <>
+              <div style={{ ...styles.segment, width: pct(tier.skills.length), background: SKILL_COLOR }} />
+              <div style={{ ...styles.segment, width: pct(tier.jutsu.length), background: JUTSU_COLOR }} />
+            </>
+          )}
         </div>
-        <span style={{ ...styles.count, color: fails ? FAIL_COLOR : "#E8E3D3" }}>{count}</span>
+        <span style={{ ...styles.count, color: fails ? FAIL_COLOR : "#E8E3D3" }}>{ab === 1 ? "∞" : count}</span>
       </div>
     );
   }

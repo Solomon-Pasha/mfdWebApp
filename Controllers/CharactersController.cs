@@ -41,6 +41,7 @@ public sealed class CharactersController : ControllerBase
             Name = e.Name,
             IsNpc = e.IsNpc,
             UpdatedAt = e.UpdatedAt,
+            ActiveBranch = e.ActiveBranch,
         });
 
         return Ok(summaries);
@@ -150,6 +151,16 @@ public sealed class CharactersController : ControllerBase
         if (entity is null)
             return NotFound(new { message = $"No character found with id '{id}'." });
 
+        // Version history: the live row is the head of the active branch.
+        // An editor that thinks it's on another branch (e.g. a second tab
+        // switched branch meanwhile) must not overwrite this one.
+        if (request.Branch is not null && request.Branch != entity.ActiveBranch)
+            return Conflict(new
+            {
+                reason = "branch-mismatch",
+                message = $"This sheet is now on branch '{entity.ActiveBranch}', not '{request.Branch}'. Reload before saving.",
+            });
+
         var skillNameToId = await ResolveSkillIds(request.Skills.Keys, cancellationToken);
         var unknownSkills = request.Skills.Keys.Except(skillNameToId.Keys).ToList();
         if (unknownSkills.Count > 0)
@@ -158,6 +169,7 @@ public sealed class CharactersController : ControllerBase
         var character = CharacterMapper.ToModel(entity);
         character.Name = request.Name.Trim();
         character.IsCivilian = request.IsCivilian;
+        if (request.IsNpc.HasValue) character.IsNpc = request.IsNpc.Value;
         character.UpdatedAt = DateTimeOffset.UtcNow;
 
         ApplySkillsAndDerivedFields(character, request.Skills, request.IsCivilian);
@@ -170,6 +182,7 @@ public sealed class CharactersController : ControllerBase
         _db.CharacterSkills.AddRange(newSkillRows);
 
         var updatedEntity = CharacterMapper.ToEntity(character);
+        updatedEntity.ActiveBranch = entity.ActiveBranch; // not in the sheet model
         _db.Entry(entity).CurrentValues.SetValues(updatedEntity);
 
         await _db.SaveChangesAsync(cancellationToken);
@@ -310,6 +323,8 @@ public sealed record CharacterSummary
     public required string Name { get; init; }
     public bool IsNpc { get; init; }
     public required DateTimeOffset UpdatedAt { get; init; }
+    /// <summary>Branch whose head is the live (combat) sheet.</summary>
+    public string ActiveBranch { get; init; } = "main";
 }
 
 public sealed record CreateCharacterRequest
@@ -334,6 +349,11 @@ public sealed record UpdateCharacterRequest
 {
     public required string Name { get; init; }
     public bool IsCivilian { get; init; }
+    /// <summary>NPC flag (null = unchanged).</summary>
+    public bool? IsNpc { get; init; }
+    /// <summary>Branch the editor is saving on (null = don't check). A
+    /// mismatch with the active branch is refused with 409.</summary>
+    public string? Branch { get; init; }
     public required Dictionary<string, int> Skills { get; init; }
 
     // Editable condition (optional — null leaves the stored value alone).

@@ -7,12 +7,25 @@
 // Each row shows its range (self / melee / zone / ≤n zones), what kind of
 // attack it makes and what it defends against. Attack and Maneuver buttons
 // put the board into targeting mode; the roll happens in AttackDialog.
+// Buff jutsu get a "cast" button instead: pick a unit (or self, for
+// Personal range) and CastDialog sets the Effect and casts it. Casting also
+// works before the fight starts (Setup): no action, initiative bonuses count.
 //
 // Actions (top): the unit's Standard / Supplemental pools for the round.
 // "use" spends one on its own turn; off-turn the button becomes "reflex",
 // which spends it as a reflexive action (same pools). A Supplemental takes
 // the Standard once none are left — the rules' swap. "+" refunds one this
 // round (GM). "Allowance" edits the per-turn counts.
+//
+// Active jutsu: every jutsu this unit cast that is still up anywhere (buffs,
+// armor, aspects, zone effects, constructs — activeJutsuOf), each with a
+// Dispel button. Ruling: a caster can dispel its own jutsu at any time, on
+// or off its turn, for no action (POST .../dispel/{jutsuId}).
+//
+// Bottom: the unit's condition — stress boxes and consequence slots
+// (EntityCondition) — then a fold-out with chakra, Fate, buffs, armor and
+// aspects (EntityDetails). This is the one panel a unit opens, whether it
+// was clicked on the board or picked from a tile's unit list.
 //
 // Moving: once combat has started, units move from the Move button here
 // (their own turn, with shifts left) rather than by right-clicking the cube.
@@ -28,12 +41,13 @@
 // ---------------------------------------------------------------------------
 
 import { useState } from "react";
-import { DraggablePanel } from "./InspectPanel";
+import { DraggablePanel, EntityCondition, EntityDetails } from "./InspectPanel";
 import {
   COMBAT_KINDS, GROUP_LABEL, GROUP_ORDER, TYPICAL_DEFENCE,
   groupAbilities, itemKey, rangeBadge, rangeText, rankOf,
   type AbilityGroup, type AbilityItem,
 } from "./abilities";
+import { effectsSummary, type ActiveJutsu } from "./abilities";
 import { movementSources } from "./movement";
 import type { ActionKind, ActionPool, CombatEntity, CombatPhase, EntityAbilities } from "./types";
 
@@ -63,25 +77,43 @@ interface SkillsPanelProps {
   onCancelMove: () => void;
   /** Start targeting with an ability (Attack, or Maneuver when `maneuver`). */
   onUse: (item: AbilityItem, maneuver: boolean) => void;
+  /** Start targeting with a Buff jutsu. */
+  onCast: (item: AbilityItem) => void;
   /** Key (abilities.itemKey) of the ability being targeted, if any. */
   targetingKey: string | null;
   onCancelTarget: () => void;
   onFullDefense: () => void;
   /** Open the consequences form for overflowing stress. */
   onResolveStress: (pendingId: string) => void;
+  /** Current round (when buffs run out). */
+  round: number;
+  /** Unit names by id ("from …" on buffs). */
+  nameOf: (entityId: string) => string;
+  /** GM controls on buffs / armor; omitted once the fight is over. */
+  onRemoveBuff?: (buffId: string) => void;
+  onToggleAlt?: (buffId: string, useAlt: boolean) => void;
+  onRemoveArmor?: (armorId: string) => void;
+  /** This unit's jutsu still up on the board (activeJutsuOf). */
+  activeJutsu: ActiveJutsu[];
+  /** End one of them everywhere; omitted once the fight is over. */
+  onDispel?: (jutsuId: number) => void;
   onClose: () => void;
 }
 
 export default function SkillsPanel({
   entity, phase, isTurn, abilities, loading, error, busy,
   x, y, onSprint, onQuickStep, onAdjust, onSpendAction, onAdjustAction,
-  isMoving, onMove, onCancelMove, onUse, targetingKey, onCancelTarget,
-  onFullDefense, onResolveStress, onClose,
+  isMoving, onMove, onCancelMove, onUse, onCast, targetingKey, onCancelTarget,
+  onFullDefense, onResolveStress, round, nameOf, onRemoveBuff, onToggleAlt, onRemoveArmor,
+  activeJutsu, onDispel, onClose,
 }: SkillsPanelProps) {
   const [open, setOpen] = useState(OPEN_BY_DEFAULT);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const grouped = abilities ? groupAbilities(abilities) : null;
   const groups = grouped?.groups ?? null;
   const canUse = phase === "Active" && !entity.isTakenOut && !busy;
+  // Cast effects may go up before combat starts (reflexive casting, initiative)
+  const canCast = (phase === "Active" || phase === "Setup") && !entity.isTakenOut && !busy;
   const athletics = abilities ? rankOf(abilities.skills, "Athletics") : 0;
 
   const title = (
@@ -169,9 +201,12 @@ export default function SkillsPanel({
                       group={g}
                       chakra={entity.chakraCurrent}
                       canUse={canUse}
-                      reflexive={!isTurn}
+                      canCast={canCast}
+                      setup={phase === "Setup"}
+                      reflexive={phase === "Active" && !isTurn}
                       targeting={targetingKey === key}
                       onUse={maneuver => onUse(item, maneuver)}
+                      onCast={() => onCast(item)}
                       onCancel={onCancelTarget}
                     />
                   );
@@ -185,6 +220,44 @@ export default function SkillsPanel({
           {grouped.hidden} non-combat skill{grouped.hidden === 1 ? "" : "s"} / jutsu not shown.
         </p>
       )}
+
+      {activeJutsu.length > 0 && (
+        <section style={k.condition}>
+          <p style={k.activeHead}>Active jutsu</p>
+          {activeJutsu.map(j => (
+            <div key={j.jutsuId} style={k.activeRow}>
+              <span style={k.activeText}>
+                {j.name}
+                <span style={k.activeSub}>{j.parts.join(" · ")}</span>
+              </span>
+              {onDispel && (
+                <button style={k.dispelBtn} onClick={() => onDispel(j.jutsuId)}
+                  title={`${entity.name} ends ${j.name} everywhere (no action)`}>
+                  Dispel
+                </button>
+              )}
+            </div>
+          ))}
+        </section>
+      )}
+
+      <section style={k.condition}>
+        <EntityCondition entity={entity} />
+        <button style={k.detailsToggle} onClick={() => setDetailsOpen(v => !v)} aria-expanded={detailsOpen}>
+          {detailsOpen ? "▾" : "▸"} Chakra, buffs, armor &amp; aspects
+          {entity.buffs.length > 0 ? ` (${entity.buffs.length} buff${entity.buffs.length === 1 ? "" : "s"})` : ""}
+        </button>
+        {detailsOpen && (
+          <EntityDetails
+            entity={entity}
+            round={round}
+            nameOf={nameOf}
+            onRemoveBuff={onRemoveBuff}
+            onToggleAlt={onToggleAlt}
+            onRemoveArmor={onRemoveArmor}
+          />
+        )}
+      </section>
 
       <button style={k.closeBtn} onClick={onClose}>Close</button>
     </DraggablePanel>
@@ -422,14 +495,17 @@ interface AbilityRowProps {
   group: AbilityGroup;
   chakra: number;
   canUse: boolean;
+  canCast: boolean;
+  setup: boolean;
   /** Not this unit's turn — using it is a reflexive action. */
   reflexive: boolean;
   targeting: boolean;
   onUse: (maneuver: boolean) => void;
+  onCast: () => void;
   onCancel: () => void;
 }
 
-function AbilityRow({ item, group, chakra, canUse, reflexive, targeting, onUse, onCancel }: AbilityRowProps) {
+function AbilityRow({ item, group, chakra, canUse, canCast, setup, reflexive, targeting, onUse, onCast, onCancel }: AbilityRowProps) {
   const p = item.profile;
   const atk = p.attackKinds.filter(kd => COMBAT_KINDS.includes(kd));
   const def = p.defendsAgainst.filter(kd => COMBAT_KINDS.includes(kd));
@@ -444,6 +520,12 @@ function AbilityRow({ item, group, chakra, canUse, reflexive, targeting, onUse, 
   // Which buttons this group offers
   const showAttack   = group === "attack" && p.canAttack;
   const showManeuver = (group === "attack" || group === "maneuver") && p.canManeuver;
+  // Cast effects: buffs etc. under Buff; a movement jutsu under Movement
+  const castTarget   = p.effects?.castTarget ?? "unit";
+  const showCast     = !!p.effects?.cast && (group === "buff" || (group === "sprint" && castTarget === "move"));
+  const pickText     = castTarget === "zone" ? "right-click the zone"
+    : castTarget === "move" ? "right-click where to go" : "right-click the target (yourself included)";
+  const castable = canCast && !lowChakra;
   const usable = canUse && !lowChakra;
   const actionLabel = p.action === "Supplemental" ? "Supplemental" : "Standard";
   const useTitle = lowChakra ? "Not enough chakra"
@@ -458,6 +540,7 @@ function AbilityRow({ item, group, chakra, canUse, reflexive, targeting, onUse, 
     p.weapon ? `Weapon:${p.weapon}${isJutsu ? " + Effect" : ""}` : (isJutsu && p.canAttack ? "Weapon: Effect" : null),
     p.counters ? "Counterattacks in melee" : null,
     p.noCounter ? "Can't be counterattacked" : null,
+    p.effects ? `Cast: ${effectsSummary(p.effects)}` : null,
   ].filter(Boolean).join("\n");
 
   return (
@@ -484,6 +567,12 @@ function AbilityRow({ item, group, chakra, canUse, reflexive, targeting, onUse, 
         {group === "defence" && def.map(kd => <span key={kd} style={k.defChip}>vs {kd}</span>)}
         {group !== "defence" && p.weapon > 0 && <span style={k.metaChip}>W:{p.weapon}</span>}
         {p.action === "Supplemental" && group !== "defence" && <span style={k.metaChip}>supp</span>}
+        {group !== "defence" && p.area && (
+          <span style={k.metaChip} title="Area: one roll, every target caught defends on its own">
+            AOE {p.area.mode === "zone" ? "zone" : p.area.mode === "melee" ? "+melee" : `≤${p.area.maxTargets ?? "N"}`}
+          </span>
+        )}
+        {p.effects && (showCast || !p.effects.cast) && <span style={k.metaChip}>{effectsSummary(p.effects)}</span>}
 
         <span style={{ flex: 1 }} />
         {targeting ? (
@@ -500,6 +589,15 @@ function AbilityRow({ item, group, chakra, canUse, reflexive, targeting, onUse, 
               <button style={{ ...k.useBtn, ...(reflexive ? k.reflexBtn : {}), ...(usable ? {} : k.disabled) }}
                 disabled={!usable} onClick={() => onUse(true)} title={useTitle}>
                 maneuver
+              </button>
+            )}
+            {showCast && (
+              <button style={{ ...k.useBtn, ...(reflexive ? k.reflexBtn : {}), ...(castable ? {} : k.disabled) }}
+                disabled={!castable} onClick={onCast}
+                title={lowChakra ? "Not enough chakra" : !canCast ? "Only before or during combat"
+                  : setup ? `Before combat: no action spent; initiative bonuses count. Then ${pickText}.`
+                  : `${reflexive ? "Reflexive — outside this unit's turn. " : ""}Costs 1 ${actionLabel}. Then ${pickText}.`}>
+                {castTarget === "move" ? (reflexive ? "move (reflex)" : "move") : reflexive ? "cast (reflex)" : "cast"}
               </button>
             )}
           </>
@@ -523,6 +621,43 @@ const mono = "'IBM Plex Mono', monospace";
 const cond = "'Barlow Condensed', sans-serif";
 
 const k: Record<string, React.CSSProperties> = {
+  condition: {
+    borderTop: "1px solid #3A3A44",
+    marginTop: "0.5rem",
+    paddingTop: "0.25rem",
+  },
+  activeHead: {
+    margin: "0.3rem 0 0.2rem",
+    fontFamily: "'Barlow Condensed', sans-serif",
+    fontSize: "13px",
+    letterSpacing: "0.05em",
+    textTransform: "uppercase",
+    color: "#B08D57",
+  },
+  activeRow: { display: "flex", alignItems: "center", gap: "0.4rem", padding: "0.15rem 0" },
+  activeText: { flex: 1, minWidth: 0, display: "flex", flexDirection: "column", fontSize: "13px", color: "#E8E3D3" },
+  activeSub: { fontFamily: "'IBM Plex Mono', monospace", fontSize: "10px", color: "#9A958A" },
+  dispelBtn: {
+    background: "#15151A",
+    color: "#D9A441",
+    border: "1px solid #6B5A33",
+    borderRadius: "3px",
+    padding: "0.15rem 0.5rem",
+    fontSize: "11px",
+    cursor: "pointer",
+  },
+  detailsToggle: {
+    background: "none",
+    border: "none",
+    color: "#B08D57",
+    cursor: "pointer",
+    padding: "0.4rem 0 0.2rem",
+    fontFamily: "'Barlow Condensed', sans-serif",
+    fontSize: "13px",
+    letterSpacing: "0.05em",
+    textTransform: "uppercase",
+    textAlign: "left",
+  },
   titleSub: { fontFamily: mono, fontSize: "9px", color: "#5C5A50", marginLeft: "6px" },
   chakraRow: { display: "flex", alignItems: "center", gap: "0.4rem" },
   metaLabel: { fontFamily: mono, fontSize: "9px", color: "#5C5A50", textTransform: "uppercase" },

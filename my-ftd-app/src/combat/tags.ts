@@ -16,7 +16,7 @@
 //   def:*     kinds of attack it can be rolled to defend against
 //   range:*   how far its targets can be
 //   weapon:*  Weapon rating (extra shifts on a hit)
-//   trait:*   counterattack behaviour
+//   trait:*   counterattack behaviour; Energy / ArmorPiercing vs armor
 // Abilities with no combat attack/defence kind (social, knowledge…) are left
 // off the combat board.
 //
@@ -142,6 +142,8 @@ export const ALL_TAGS: TagDefinition[] = [
   // ── Traits ────────────────────────────────────────────────────────────────
   { id: "trait:Counter",   label: "Counterattacks", group: "Trait", description: "Defending with this in melee damages an attacker who rolls lower.", appliesTo: ["skill", "jutsu"] },
   { id: "trait:NoCounter", label: "No counterattack", group: "Trait", description: "Attacks with this can't be counterattacked (e.g. Water Whip).", appliesTo: ["skill", "jutsu"] },
+  { id: "trait:Energy",    label: "Energy attack", group: "Trait", description: "Physical armor doesn't stop it (Fire jutsu count automatically). Only Armor(Energy) helps.", appliesTo: ["skill", "jutsu"] },
+  { id: "trait:ArmorPiercing", label: "Armor-piercing", group: "Trait", description: "Halves the target's armor (Lightning jutsu count automatically).", appliesTo: ["skill", "jutsu"] },
 ];
 
 export type TagGroup = string;

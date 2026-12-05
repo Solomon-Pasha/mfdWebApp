@@ -33,6 +33,16 @@
 //   zooms. On drop the cube hops along the chosen route before landing. The
 //   server receives the same single move request as direct movement.
 //
+// Cast jutsu (buffs, debuffs, power-up aspects, armor, initiative): the
+// "cast" button targets the same way (the caster can always pick themself)
+// and opens CastDialog → POST .../cast — also before the fight starts, for
+// reflexive casting and initiative. Active effects show in the unit's
+// inspect panel, where they can be ended early (and alt values toggled).
+//
+// Area attacks (AOE jutsu, profile.area): targeting picks a zone or unit,
+// then AreaAttackDialog lists who is caught — one attack roll, each target
+// defends separately → POST .../area-attack.
+//
 // Attacks / maneuvers: the skills panel's attack / maneuver buttons enter
 // targeting mode — zones within the ability's range are tinted, and
 // right-clicking a unit there opens AttackDialog (defence choice, rolls,
@@ -59,21 +69,23 @@ import * as PIXI from "pixi.js";
 import {
   TH, COL,
   isoX, isoY, pointInTile,
-  drawTile, drawBorders, redrawTiles, drawEntities, drawMoveTarget, drawZoneHighlights,
+  drawTile, drawBorders, redrawTiles, drawEntities, drawMoveTarget, drawZoneHighlights, drawSplash, drawBoardJutsu,
   type EntityHit, type MoveTargetState,
 } from "../combat/isoRenderer";
-import { ZonePanel, EntityPanel, ZonePicker } from "../combat/InspectPanel";
+import { ZonePanel, ZonePicker } from "../combat/InspectPanel";
 import TurnTracker from "../combat/TurnTracker";
 import SkillsPanel from "../combat/SkillsPanel";
 import AttackDialog, { type AttackRequestBody } from "../combat/AttackDialog";
+import CastDialog, { type CastBody } from "../combat/CastDialog";
+import AreaAttackDialog, { type AreaAttackBody } from "../combat/AreaAttackDialog";
 import StressDialog, { type AbsorbBody } from "../combat/StressDialog";
-import { inRange, itemKey, itemName, rangeAt, rangeText, type AbilityItem } from "../combat/abilities";
+import { activeJutsuOf, inRange, itemKey, itemName, moveReach, rangeAt, rangeText, type AbilityItem } from "../combat/abilities";
 import { budgetApplies, cheapestCost, findCheapestPaths } from "../combat/movement";
 import AddCharacterDialog from "../combat/AddCharacterDialog";
 import {
   MAX_ENTITIES_PER_ZONE,
   type CombatSession, type CombatEntity, type CombatZone, type CardinalDir, type PanelKind,
-  type EntityAbilities, type AttackResult,
+  type EntityAbilities, type AttackResult, type AreaAttackResult,
 } from "../combat/types";
 
 // ── Grid movement settings ────────────────────────────────────────────────────
@@ -189,6 +201,68 @@ function prefersReducedMotion() {
     window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 }
 
+/** What an area ability would catch if the hovered spot were picked. */
+interface Splash {
+  /** Zone to fill (null in "targets" mode — it picks units, not a zone). */
+  zone: CombatZone | null;
+  /** Units that would be caught. */
+  ids: string[];
+  /** False when the spot can't be picked (out of range, nobody to hit). */
+  ok: boolean;
+  /** Chip line, e.g. "Zone B3 · hits Kiri, Rai" or "out of reach". */
+  text: string;
+}
+
+/**
+ * Splash preview for area targeting. Mirrors pickArea (range and mode
+ * checks) and AreaAttackDialog's candidate list, so what lights up is what
+ * the dialog will offer: zone mode = everyone in the zone but the caster;
+ * melee mode = the unit plus everyone in melee with it; targets mode = the
+ * hovered unit (the dialog adds more).
+ */
+function areaSplash(
+  sess: CombatSession, t: Targeting, zone: CombatZone | undefined, unitId: string | null,
+): Splash | null {
+  if (!zone) return null;
+  const from = sess.zones.find(z => z.entityIds.includes(t.entityId));
+  if (!from) return null;
+  const mode = t.item.profile.area?.mode ?? "zone";
+  // "Excludes user + melee": the caster's melee partners are never caught
+  const partner = (eid: string) => !!t.item.profile.area?.excludeMelee && (sess.meleePairs ?? []).some(m =>
+    (m.entityIdA === t.entityId && m.entityIdB === eid) || (m.entityIdB === t.entityId && m.entityIdA === eid));
+  const alive = (eid: string) => eid !== t.entityId && !!sess.entities[eid] && !sess.entities[eid].isTakenOut && !partner(eid);
+  const names = (ids: string[]) => ids.map(i => sess.entities[i]?.name ?? "?").join(", ");
+  const range = rangeAt(t.item.profile, t.item.profile.maxEffect);
+  const d = Math.abs(from.position.x - zone.position.x) + Math.abs(from.position.y - zone.position.y);
+  const reachable = inRange(range, d, false) || (range <= -2 && zone.id === from.id);
+  const out = `${zone.label} is out of reach (${d} zone${d === 1 ? "" : "s"})`;
+
+  if (mode === "zone") {
+    const ids = zone.entityIds.filter(alive);
+    if (!reachable) return { zone, ids, ok: false, text: out };
+    return { zone, ids, ok: ids.length > 0,
+      text: ids.length ? `${zone.label} · hits ${names(ids)}` : `${zone.label} · no one to hit` };
+  }
+
+  const others = zone.entityIds.filter(alive);
+  const primary = unitId && alive(unitId) ? unitId : mode === "melee" && others.length === 1 ? others[0] : null;
+  if (mode === "melee") {
+    if (!primary) return { zone, ids: [], ok: false, text: "hover the main target's cube" };
+    const partners = (sess.meleePairs ?? [])
+      .filter(m => m.entityIdA === primary || m.entityIdB === primary)
+      .map(m => (m.entityIdA === primary ? m.entityIdB : m.entityIdA));
+    const ids = [primary, ...partners].filter((x, i, a) => a.indexOf(x) === i && alive(x));
+    if (!reachable) return { zone, ids, ok: false, text: out };
+    return { zone, ids, ok: true, text: `hits ${names(ids)}` };
+  }
+
+  // targets: the hovered unit; the rest are ticked in the dialog
+  if (!primary) return null;
+  return reachable
+    ? { zone: null, ids: [primary], ok: true, text: `${names([primary])} · pick more in the dialog` }
+    : { zone: null, ids: [primary], ok: false, text: out };
+}
+
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export default function CombatBoardPage() {
@@ -203,6 +277,10 @@ export default function CombatBoardPage() {
     entityLayer: PIXI.Container;
     moveTargetG: PIXI.Graphics;
     rangeG: PIXI.Graphics;
+    splashG: PIXI.Graphics;
+    splashRingG: PIXI.Graphics;
+    jutsuG: PIXI.Graphics;
+    jutsuLabels: PIXI.Container;
     zones: CombatZone[];
     entities: Record<string, CombatEntity>;
     entityHits: EntityHit[];
@@ -243,6 +321,14 @@ export default function CombatBoardPage() {
     setTargetingState(t);
   }, []);
   const [attackDialog, setAttackDialog] = useState<AttackDialogState | null>(null);
+  const [buffDialog, setBuffDialog] = useState<AttackDialogState | null>(null);
+  const [areaDialog, setAreaDialog] = useState<AreaDialogState | null>(null);
+  /** Area targeting: what the hovered tile would catch (shown on the chip). */
+  const [splashText, setSplashText] = useState<{ text: string; ok: boolean } | null>(null);
+  /** Called from Pixi when a zone / unit is right-clicked while area targeting. */
+  const pickAreaRef = useRef<(zoneId: string, unitId: string | null) => void>(() => {});
+  /** Clears the area splash preview (set by the Pixi init effect). */
+  const clearSplashRef = useRef<() => void>(() => {});
   const [targetAbilities, setTargetAbilities] =
     useState<{ entityId: string; data: EntityAbilities | null; error: string | null } | null>(null);
   const [stressFor, setStressFor] = useState<{ entityId: string; pendingId: string | null } | null>(null);
@@ -464,10 +550,14 @@ export default function CombatBoardPage() {
     if (!targeting || !session) return [];
     const from = session.zones.find(z => z.entityIds.includes(targeting.entityId));
     if (!from) return [];
+    const mv = targeting.item.profile.effects?.movement;
+    if (targeting.castZone === "move" && mv)
+      return moveReach(session.zones, from, targeting.item.profile, mv, targeting.item.profile.maxEffect);
     const range = rangeAt(targeting.item.profile, targeting.item.profile.maxEffect);
     return session.zones.filter(z => {
       const dist = Math.abs(z.position.x - from.position.x) + Math.abs(z.position.y - from.position.y);
-      return inRange(range, dist, false) || (range <= -2 && z.id === from.id);
+      // Buffs can always target their caster, so the caster's zone counts
+      return inRange(range, dist, false) || ((range <= -2 || targeting.buff) && z.id === from.id);
     });
   }, [targeting, session]);
 
@@ -476,16 +566,52 @@ export default function CombatBoardPage() {
     if (sc) drawZoneHighlights(sc.rangeG, targetZones);
   }, [targetZones]);
 
-  const startTargeting = useCallback((entityId: string, item: AbilityItem, maneuver: boolean) => {
+  // Zone effects / constructs follow the session
+  useEffect(() => {
+    const sc = sceneRef.current;
+    if (sc && session)
+      drawBoardJutsu(sc.jutsuG, sc.jutsuLabels, session.zones, session.zoneEffects ?? [], session.constructs ?? []);
+  }, [session]);
+
+  // A new (or no) targeting mode, or a board change, invalidates the splash;
+  // it redraws on the next pointer move
+  useEffect(() => { clearSplashRef.current(); }, [targeting, session]);
+
+  const startTargeting = useCallback((entityId: string, item: AbilityItem, maneuver: boolean, buff = false) => {
     cancelMoveRef.current();
     setPanel(null);
+    const area = !buff && !!item.profile.area;
+    if (area) {
+      // An area centred on the user (Personal range) hits their own zone
+      const own = sessionRef.current?.zones.find(z => z.entityIds.includes(entityId));
+      if (item.profile.range <= -2 && !item.profile.rangeByEffect?.length && own && item.profile.area!.mode === "zone") {
+        setTargeting(null);
+        setAreaDialog({ attackerId: entityId, zoneId: own.id, primaryId: null, item, maneuver });
+        return;
+      }
+      setTargeting({ entityId, item, maneuver, area: true });
+      return;
+    }
+    // Zone effects and movement jutsu pick a zone instead of a unit
+    const castTarget = buff ? item.profile.effects?.castTarget : undefined;
+    if (castTarget === "zone" || castTarget === "move") {
+      const own = sessionRef.current?.zones.find(z => z.entityIds.includes(entityId));
+      // A Personal-range zone effect covers the caster's own zone
+      if (castTarget === "zone" && own && item.profile.range <= -2 && !item.profile.rangeByEffect?.length) {
+        setTargeting(null);
+        setBuffDialog({ attackerId: entityId, targetId: entityId, item, maneuver, zoneId: own.id });
+        return;
+      }
+      setTargeting({ entityId, item, maneuver, buff, castZone: castTarget });
+      return;
+    }
     // Self-only abilities skip targeting
     if (item.profile.range <= -2 && !item.profile.rangeByEffect?.length) {
       setTargeting(null);
-      setAttackDialog({ attackerId: entityId, targetId: entityId, item, maneuver });
+      (buff ? setBuffDialog : setAttackDialog)({ attackerId: entityId, targetId: entityId, item, maneuver });
       return;
     }
-    setTargeting({ entityId, item, maneuver });
+    setTargeting({ entityId, item, maneuver, buff });
   }, [setTargeting]);
 
   const pickTarget = useCallback((targetId: string) => {
@@ -500,7 +626,9 @@ export default function CombatBoardPage() {
     if (!from || !to) return;
     const dist = Math.abs(from.position.x - to.position.x) + Math.abs(from.position.y - to.position.y);
     const range = rangeAt(t.item.profile, t.item.profile.maxEffect);
-    if (!inRange(range, dist, targetId === t.entityId)) {
+    const isSelf = targetId === t.entityId;
+    // Buffs may always target their caster (CastBuff on the server agrees)
+    if (!(t.buff && isSelf) && !inRange(range, dist, isSelf)) {
       showNotice(
         targetId === t.entityId
           ? `${itemName(t.item)} can't target its user.`
@@ -509,9 +637,60 @@ export default function CombatBoardPage() {
       return;   // stay in targeting mode
     }
     setTargeting(null);
-    setAttackDialog({ attackerId: t.entityId, targetId, item: t.item, maneuver: t.maneuver });
+    (t.buff ? setBuffDialog : setAttackDialog)({ attackerId: t.entityId, targetId, item: t.item, maneuver: t.maneuver });
   }, [setTargeting, showNotice]);
   pickTargetRef.current = pickTarget;
+
+  // Area targeting: a zone (and the unit clicked, if any) in range
+  const pickArea = useCallback((zoneId: string, unitId: string | null) => {
+    const t = targetingRef.current;
+    const sess = sessionRef.current;
+    if (!t || !sess) return;
+    const from = sess.zones.find(z => z.entityIds.includes(t.entityId));
+    const to = sess.zones.find(z => z.id === zoneId);
+    if (!from || !to) return;
+    const mode = t.item.profile.area?.mode ?? "zone";
+    const others = to.entityIds.filter(eid => eid !== t.entityId && !sess.entities[eid]?.isTakenOut);
+    let primary = unitId && unitId !== t.entityId ? unitId : null;
+    if (!primary && mode === "melee") {
+      if (others.length !== 1) {
+        showNotice(others.length ? "Right-click the unit's cube — the jutsu hits it and everyone in melee with it." : "No one there to target.", "warn");
+        return;
+      }
+      primary = others[0];
+    }
+    const range = rangeAt(t.item.profile, t.item.profile.maxEffect);
+    const d = Math.abs(from.position.x - to.position.x) + Math.abs(from.position.y - to.position.y);
+    if (mode !== "targets" && !inRange(range, d, false)) {
+      showNotice(`${to.label} is ${d} zone${d === 1 ? "" : "s"} away — ${itemName(t.item)} reaches: ${rangeText(range).toLowerCase()}.`, "warn");
+      return;
+    }
+    if (mode === "zone" && others.length === 0) { showNotice(`No one in ${to.label} to hit.`, "warn"); return; }
+    setTargeting(null);
+    setAreaDialog({ attackerId: t.entityId, zoneId, primaryId: primary, item: t.item, maneuver: t.maneuver });
+  }, [setTargeting, showNotice]);
+  pickAreaRef.current = pickArea;
+
+  // Zone-effect / movement casts: a zone in range (or reach)
+  const pickCastZone = useCallback((zoneId: string) => {
+    const t = targetingRef.current;
+    const sess = sessionRef.current;
+    if (!t?.castZone || !sess) return;
+    const to = sess.zones.find(z => z.id === zoneId);
+    if (!to) return;
+    if (!targetZones.some(z => z.id === zoneId)) {
+      showNotice(t.castZone === "move"
+        ? `${itemName(t.item)} can't reach ${to.label} (at its highest Effect).`
+        : `${to.label} is out of range for ${itemName(t.item)}.`, "warn");
+      return;
+    }
+    setTargeting(null);
+    setBuffDialog(t.castZone === "move"
+      ? { attackerId: t.entityId, targetId: t.entityId, item: t.item, maneuver: false, destinationId: zoneId }
+      : { attackerId: t.entityId, targetId: t.entityId, item: t.item, maneuver: false, zoneId });
+  }, [setTargeting, showNotice, targetZones]);
+  const pickCastZoneRef = useRef(pickCastZone);
+  pickCastZoneRef.current = pickCastZone;
 
   // Load the target's abilities for the defence choice
   const dialogTargetId = attackDialog?.targetId ?? null;
@@ -538,6 +717,65 @@ export default function CombatBoardPage() {
       await refreshSession();
     }
   }, [postCombat, refreshSession]);
+
+  const rollArea = useCallback(async (attackerId: string, body: AreaAttackBody): Promise<AreaAttackResult> => {
+    try {
+      const res = await postCombat(`/entities/${attackerId}/area-attack`, body) as { result: AreaAttackResult };
+      return res.result;
+    } finally {
+      await refreshSession();
+    }
+  }, [postCombat, refreshSession]);
+
+  const castJutsu = useCallback(async (casterId: string, body: CastBody) => {
+    try {
+      await postCombat(`/entities/${casterId}/cast`, body);
+    } finally {
+      await refreshSession();
+    }
+  }, [postCombat, refreshSession]);
+
+  const setBuffAlt = useCallback(async (entityId: string, buffId: string, useAlt: boolean) => {
+    try {
+      await callCombat("PATCH", `/entities/${entityId}/buffs/${buffId}`, { useAlt });
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : "Couldn't change the buff.");
+    } finally {
+      await refreshSession();
+    }
+  }, [callCombat, refreshSession, showNotice]);
+
+  const removeArmor = useCallback(async (entityId: string, armorId: string) => {
+    try {
+      await callCombat("DELETE", `/entities/${entityId}/armors/${armorId}`);
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : "Couldn't remove the armor.");
+    } finally {
+      await refreshSession();
+    }
+  }, [callCombat, refreshSession, showNotice]);
+
+  /** Zone-effect / construct controls on the zone panel (GM). */
+  const boardJutsuCall = useCallback(async (method: string, path: string, body?: unknown) => {
+    try {
+      await callCombat(method, path, body);
+    } catch (err) {
+      const status = (err as { status?: number }).status;
+      showNotice(err instanceof Error ? err.message : "Couldn't change it.", status === 409 ? "warn" : "error");
+    } finally {
+      await refreshSession();
+    }
+  }, [callCombat, refreshSession, showNotice]);
+
+  const removeBuff = useCallback(async (entityId: string, buffId: string) => {
+    try {
+      await callCombat("DELETE", `/entities/${entityId}/buffs/${buffId}`);
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : "Couldn't remove the buff.");
+    } finally {
+      await refreshSession();
+    }
+  }, [callCombat, refreshSession, showNotice]);
 
   const absorbStress = useCallback(async (entityId: string, body: AbsorbBody) => {
     try {
@@ -665,6 +903,10 @@ export default function CombatBoardPage() {
         world.addChild(text);
       }
 
+      // Zone effects / barriers on the ground (labels go above the cubes)
+      const jutsuG = new PIXI.Graphics();
+      world.addChild(jutsuG);
+
       // Move-target highlight sits above tiles/labels, below entities
       const moveTargetG = new PIXI.Graphics();
       world.addChild(moveTargetG);
@@ -672,6 +914,10 @@ export default function CombatBoardPage() {
       // Targeting: zones in range of the chosen ability
       const rangeG = new PIXI.Graphics();
       world.addChild(rangeG);
+
+      // Area targeting: the hovered zone's splash, on the ground
+      const splashG = new PIXI.Graphics();
+      world.addChild(splashG);
 
       // Grid-movement route arrow, also below entities
       const arrowG = new PIXI.Graphics();
@@ -689,8 +935,17 @@ export default function CombatBoardPage() {
       const animLayer = new PIXI.Container();
       world.addChild(animLayer);
 
+      // Area targeting: rings round the units the splash would catch
+      const splashRingG = new PIXI.Graphics();
+      world.addChild(splashRingG);
+
+      // Zone-effect / construct names, above the cubes
+      const jutsuLabels = new PIXI.Container();
+      world.addChild(jutsuLabels);
+      drawBoardJutsu(jutsuG, jutsuLabels, initial.zones, initial.zoneEffects ?? [], initial.constructs ?? []);
+
       sceneRef.current = {
-        world, entityLayer, moveTargetG, rangeG,
+        world, entityLayer, moveTargetG, rangeG, splashG, splashRingG, jutsuG, jutsuLabels,
         zones: initial.zones, entities: initial.entities, entityHits,
         centreCol, centreRow,
       };
@@ -835,6 +1090,35 @@ export default function CombatBoardPage() {
       }
       // Lets the grid toggle redraw (or clear) the arrow mid-move
       refreshMoveHoverRef.current = () => updateMoveHover(lastHoverZone, true);
+
+      // Area targeting: redraw the splash only when the hovered spot changes
+      let splashKey: string | null = null;
+      let splashAt: { wx: number; wy: number } | null = null;
+      function updateSplash(wx: number, wy: number, force = false) {
+        splashAt = { wx, wy };
+        const sc = sceneRef.current;
+        const sess = sessionRef.current;
+        const t = targetingRef.current;
+        if (!sc || !sess || !t?.area) return;
+        const hit = entityAt(wx, wy);
+        const zone = hit ? sess.zones.find(z => z.entityIds.includes(hit.entityId)) : zoneAt(wx, wy);
+        const key = `${zone?.id ?? ""}|${hit?.entityId ?? ""}`;
+        if (key === splashKey && !force) return;
+        splashKey = key;
+        const sp = areaSplash(sess, t, zone, hit?.entityId ?? null);
+        const boxes = sp ? sc.entityHits.filter(h => sp.ids.includes(h.entityId)) : [];
+        drawSplash(sc.splashG, sc.splashRingG, sp?.zone ?? null, boxes, sp?.ok ?? false);
+        setSplashText(sp ? { text: sp.text, ok: sp.ok } : null);
+      }
+      clearSplashRef.current = () => {
+        splashKey = null;
+        // Still area targeting (e.g. the board changed under the cursor): redraw in place
+        if (targetingRef.current?.area && splashAt) { updateSplash(splashAt.wx, splashAt.wy, true); return; }
+        splashAt = null;
+        const sc = sceneRef.current;
+        if (sc) drawSplash(sc.splashG, sc.splashRingG, null, [], false);
+        setSplashText(null);
+      };
 
       function cancelMove() {
         if (!movingRef.current) return;
@@ -1027,6 +1311,9 @@ export default function CombatBoardPage() {
         if (movingRef.current) {
           const { wx, wy } = toWorld(e.clientX, e.clientY);
           updateMoveHover(zoneAt(wx, wy));
+        } else if (targetingRef.current?.area) {
+          const { wx, wy } = toWorld(e.clientX, e.clientY);
+          updateSplash(wx, wy);
         }
       }
 
@@ -1095,11 +1382,28 @@ export default function CombatBoardPage() {
 
         // Targeting: right-click a unit (or a zone holding one other unit)
         const t = targetingRef.current;
+        if (t?.castZone) {
+          const cz = zoneAt(wx, wy);
+          if (cz) pickCastZoneRef.current(cz.id);
+          return;
+        }
+        if (t?.area) {
+          const aHit = entityAt(wx, wy);
+          const az = aHit
+            ? sessionRef.current?.zones.find(zz => zz.entityIds.includes(aHit.entityId))
+            : zoneAt(wx, wy);
+          if (az) pickAreaRef.current(az.id, aHit?.entityId ?? null);
+          return;
+        }
         if (t) {
           const tHit = entityAt(wx, wy);
           if (tHit) { pickTargetRef.current(tHit.entityId); return; }
           const z = zoneAt(wx, wy);
+          // A buff on your own zone with nobody else there targets yourself
           const others = z?.entityIds.filter(eid => eid !== t.entityId) ?? [];
+          if (t.buff && others.length === 0 && z?.entityIds.includes(t.entityId)) {
+            pickTargetRef.current(t.entityId); return;
+          }
           if (others.length === 1) { pickTargetRef.current(others[0]); return; }
           showNotice(others.length > 1 ? "Right-click the unit's cube to choose who to target." : "No one there to target.", "warn");
           return;
@@ -1167,6 +1471,7 @@ export default function CombatBoardPage() {
         canvas.removeEventListener("pointerleave",  onPointerLeave);
         canvas.removeEventListener("contextmenu",   onContextMenu);
         refreshMoveHoverRef.current = () => {};
+        clearSplashRef.current = () => {};
         startMoveRef.current = () => {};
       };
 
@@ -1196,7 +1501,6 @@ export default function CombatBoardPage() {
 
   // Panels hold a snapshot; show live data so edits (borders, sprints) appear
   const liveZone   = panel?.kind === "zone"   ? session?.zones.find(z => z.id === panel.zone.id) ?? panel.zone : null;
-  const liveEntity = panel?.kind === "entity" ? session?.entities[panel.entity.id] ?? panel.entity : null;
   const skillsEntity = skills && session ? session.entities[skills.entityId] ?? null : null;
   const movingEntity = moving && session ? session.entities[moving.entityId] ?? null : null;
 
@@ -1265,7 +1569,8 @@ export default function CombatBoardPage() {
               setPanel({ kind: "zone", zone: panel.zone, x: panel.x, y: panel.y })
             }
             onSelectEntity={entity => {
-              setPanel({ kind: "entity", entity, x: panel.x, y: panel.y });
+              // Same as clicking the cube: the unit's one panel (SkillsPanel)
+              closePanel();
               openSkills(entity.id);
             }}
             onClose={closePanel}
@@ -1285,16 +1590,19 @@ export default function CombatBoardPage() {
             }}
             onSetBorder={session?.phase === "Ended" ? undefined :
               (dir, value) => void setBorder(liveZone.id, dir, value)}
+            zoneEffects={(session?.zoneEffects ?? []).filter(e => e.zoneIds.includes(liveZone.id))}
+            constructs={(session?.constructs ?? []).filter(c => c.zoneId === liveZone.id)}
+            nameOf={eid => session?.entities[eid]?.name ?? "someone"}
+            round={session?.round ?? 0}
+            onEndZoneEffect={session?.phase === "Ended" ? undefined :
+              effectId => void boardJutsuCall("DELETE", `/zone-effects/${effectId}`)}
+            onEndConstruct={session?.phase === "Ended" ? undefined :
+              constructId => void boardJutsuCall("DELETE", `/constructs/${constructId}`)}
+            onDamageConstruct={session?.phase === "Ended" ? undefined :
+              (constructId, amount) => void boardJutsuCall("POST", `/constructs/${constructId}/damage`, { amount })}
           />
         )}
 
-        {panel?.kind === "entity" && liveEntity && (
-          <EntityPanel
-            entity={liveEntity}
-            x={panel.x} y={panel.y}
-            onClose={closePanel}
-          />
-        )}
 
         {session && skillsEntity && (
           <SkillsPanel
@@ -1316,10 +1624,19 @@ export default function CombatBoardPage() {
             onAdjustAction={(kind, delta, perTurn) =>
               runMovementAction(`/entities/${skillsEntity.id}/actions/adjust`, { kind, delta, perTurn })}
             onUse={(item, maneuver) => startTargeting(skillsEntity.id, item, maneuver)}
+            onCast={item => startTargeting(skillsEntity.id, item, false, true)}
             targetingKey={targeting?.entityId === skillsEntity.id ? itemKey(targeting.item) : null}
             onCancelTarget={cancelTargeting}
             onFullDefense={() => runMovementAction(`/entities/${skillsEntity.id}/full-defense`)}
             onResolveStress={pendingId => setStressFor({ entityId: skillsEntity.id, pendingId })}
+            round={session.round}
+            nameOf={eid => session.entities[eid]?.name ?? "someone"}
+            onRemoveBuff={session.phase === "Ended" ? undefined : buffId => void removeBuff(skillsEntity.id, buffId)}
+            onToggleAlt={session.phase === "Ended" ? undefined : (buffId, useAlt) => void setBuffAlt(skillsEntity.id, buffId, useAlt)}
+            onRemoveArmor={session.phase === "Ended" ? undefined : armorId => void removeArmor(skillsEntity.id, armorId)}
+            activeJutsu={activeJutsuOf(session, skillsEntity.id)}
+            onDispel={session.phase === "Ended" ? undefined :
+              jutsuId => void boardJutsuCall("POST", `/entities/${skillsEntity.id}/dispel/${jutsuId}`)}
             isMoving={moving?.entityId === skillsEntity.id}
             onMove={() => startMoveRef.current(skillsEntity.id)}
             onCancelMove={() => cancelMoveRef.current()}
@@ -1335,13 +1652,28 @@ export default function CombatBoardPage() {
           >
             <div style={s.moveChipTitle}>
               <span style={{ ...s.moveChipIcon, color: "#D9774A" }}>◎</span>
-              {targeting.maneuver ? "Maneuver" : "Attack"}: {itemName(targeting.item)}
+              {targeting.castZone === "move" ? "Move" : targeting.castZone === "zone" ? "Zone effect"
+                : targeting.buff ? "Buff" : targeting.area ? "Area " + (targeting.maneuver ? "maneuver" : "attack")
+                : targeting.maneuver ? "Maneuver" : "Attack"}: {itemName(targeting.item)}
             </div>
             <div style={s.moveChipRoute}>
               {session.entities[targeting.entityId]?.name} · reach: {rangeText(
                 rangeAt(targeting.item.profile, targeting.item.profile.maxEffect)).toLowerCase()}
             </div>
-            <div style={s.moveChipHint}>right-click a target · left-click / Esc to cancel</div>
+            {targeting.area && splashText && (
+              <div style={{ ...s.moveChipRoute, color: splashText.ok ? "#E8483A" : "#8A877C" }}>
+                ✸ {splashText.text}
+              </div>
+            )}
+            <div style={s.moveChipHint}>
+              {targeting.castZone === "move" ? "right-click where to go (tinted zones are in reach)"
+                : targeting.castZone === "zone" ? "right-click the zone"
+                : targeting.area
+                ? targeting.item.profile.area?.mode === "zone" ? "right-click a zone (or a unit in it)"
+                  : targeting.item.profile.area?.mode === "melee" ? "right-click the main target"
+                  : "right-click a target — pick the rest in the dialog"
+                : "right-click a target"} · left-click / Esc to cancel
+            </div>
           </div>
         )}
 
@@ -1369,9 +1701,57 @@ export default function CombatBoardPage() {
               sceneAspects={session.sceneAspects}
               attackerZone={from ?? null}
               targetZone={to ?? null}
+              zones={session.zones}
+              constructs={session.constructs ?? []}
               onRoll={body => rollAttack(attacker.id, body)}
               onResolveStress={entityId => setStressFor({ entityId, pendingId: null })}
               onClose={() => setAttackDialog(null)}
+            />
+          );
+        })()}
+
+        {areaDialog && session && session.entities[areaDialog.attackerId] && (
+          <AreaAttackDialog
+            session={session}
+            attacker={session.entities[areaDialog.attackerId]}
+            item={areaDialog.item}
+            maneuver={areaDialog.maneuver}
+            zoneId={areaDialog.zoneId}
+            primaryId={areaDialog.primaryId}
+            reflexive={activeEntityOf(session) !== areaDialog.attackerId}
+            loadAbilities={loadAbilities}
+            onRoll={body => rollArea(areaDialog.attackerId, body)}
+            onResolveStress={entityId => setStressFor({ entityId, pendingId: null })}
+            onClose={() => setAreaDialog(null)}
+          />
+        )}
+
+        {buffDialog && session
+          && session.entities[buffDialog.attackerId] && session.entities[buffDialog.targetId] && (() => {
+          const caster = session.entities[buffDialog.attackerId];
+          const target = session.entities[buffDialog.targetId];
+          const from = session.zones.find(z => z.entityIds.includes(caster.id));
+          const to = session.zones.find(z => z.entityIds.includes(target.id));
+          const distance = from && to
+            ? Math.abs(from.position.x - to.position.x) + Math.abs(from.position.y - to.position.y)
+            : 0;
+          return (
+            <CastDialog
+              caster={caster}
+              target={target}
+              item={buffDialog.item}
+              distance={distance}
+              reflexive={session.phase === "Active" && activeEntityOf(session) !== caster.id}
+              round={session.round}
+              setup={session.phase === "Setup"}
+              zoneMates={(from?.entityIds ?? []).filter(id => id !== caster.id).map(id => session.entities[id]).filter(Boolean)}
+              targetZoneUnits={(to?.entityIds ?? []).map(id => session.entities[id]).filter(Boolean)}
+              zones={session.zones}
+              casterZone={from ?? null}
+              pickedZone={buffDialog.zoneId ? session.zones.find(z => z.id === buffDialog.zoneId) ?? null : null}
+              destination={buffDialog.destinationId ? session.zones.find(z => z.id === buffDialog.destinationId) ?? null : null}
+              onCast={body => castJutsu(caster.id, body)}
+              onClose={() => setBuffDialog(null)}
             />
           );
         })()}
@@ -1489,9 +1869,22 @@ interface MoveHover {
   remaining: number | null;   // shifts left this round (null = budget not in force)
 }
 
-/** Choosing a target for an attack / maneuver. */
+/** Choosing a target for an attack / maneuver, or a Buff jutsu (`buff`). */
 interface Targeting {
   entityId: string;
+  item: AbilityItem;
+  maneuver: boolean;
+  buff?: boolean;
+  /** AOE jutsu: right-click picks a zone (or a unit and its zone). */
+  area?: boolean;
+  /** Cast that picks a zone: a zone effect ("zone") or where to move ("move"). */
+  castZone?: "zone" | "move";
+}
+
+interface AreaDialogState {
+  attackerId: string;
+  zoneId: string;
+  primaryId: string | null;
   item: AbilityItem;
   maneuver: boolean;
 }
@@ -1501,6 +1894,10 @@ interface AttackDialogState {
   targetId: string;
   item: AbilityItem;
   maneuver: boolean;
+  /** Zone-effect casts: the zone picked on the board. */
+  zoneId?: string;
+  /** Movement casts: where the user goes. */
+  destinationId?: string;
 }
 
 interface TargetInfo {

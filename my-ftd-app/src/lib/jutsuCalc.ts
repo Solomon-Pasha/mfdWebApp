@@ -5,6 +5,8 @@
 // Cost" in MfD_Rules__Fated_to_Die.docx.
 // ---------------------------------------------------------------------------
 
+import type { CombatEffectsSpec, EffectFormula } from "../combat/types";
+
 // ---------------------------------------------------------------------------
 // Effect
 // ---------------------------------------------------------------------------
@@ -232,8 +234,8 @@ export const AOE_OPTIONS = [
   { label: "Single target (default)", strain: 0,   mode: "single"  },
   { label: "+20 — target + melee",    strain: 20,  mode: "melee"   },
   { label: "+40 — entire zone",       strain: 40,  mode: "zone"    },
-  { label: "N specific targets",      strain: -1,  mode: "n_targets" },
-  { label: "Scales with Effect",      strain: -2,  mode: "scaling" },
+  { label: "N specific targets",      strain: -2,  mode: "n_targets" },
+  { label: "Scales with Effect",      strain: -1,  mode: "scaling" },
   { label: "Custom",                  strain: -3,  mode: "custom"  },
 ];
 
@@ -253,58 +255,140 @@ export function weaponsStrain(n: number): number {
 }
 
 // ---------------------------------------------------------------------------
-// Advantages (design-time)
+// Advantages & disadvantages (design-time) — rules: Jutsu Design System →
+// Advantages & Disadvantages; costs from the rules table and the known-jutsu
+// spec sheets. Each preset is saved on its row as `preset: key`; the combat
+// server (Combat/JutsuAdvantages.cs) reads the key with any trailing "-N"
+// dropped (skill-bonus-20 → skill-bonus) and applies the mechanic. Presets
+// with an empty `mechanic` only cost strain (story effects).
+// At-time-of-use modifiers (Available Elemental Source −10) aren't rows:
+// combat dialogs offer them when casting.
 // ---------------------------------------------------------------------------
 
-export const COMMON_ADVANTAGES = [
-  { label: "Adjustable Casting Time",   strain: 10,   note: "+10 base; further reduces strain at cast time" },
-  { label: "Affects Initiative",         strain: 30,   note: "Required if Skill Bonus targets Alertness and should affect initiative" },
-  { label: "Multi-Taggable (2× total)", strain: 30,   note: "Aspect can be tagged 2× on the same roll" },
-  { label: "Multi-Taggable (3× total)", strain: 60,   note: "" },
-  { label: "Multi-Taggable (4× total)", strain: 100,  note: "" },
-  { label: "Multi-Taggable (5× total)", strain: 150,  note: "" },
-  { label: "Non-Ablative Armor",        strain: 0,    note: "Special: costs 5× the Effect strain — enter total manually" },
-  { label: "Permanent Effect",          strain: 10,   note: "+10 to +50 depending on scope" },
-  { label: "Reflexive Casting",         strain: 30,   note: "Can be used when it isn't your turn" },
-  { label: "Skill Bonus (minor, +AB/2)",strain: 10,   note: "" },
-  { label: "Skill Bonus (+AB)",         strain: 20,   note: "" },
-  { label: "Skill Bonus (major)",       strain: 40,   note: "Max per rules" },
-  { label: "Tunable Lethality",         strain: 60,   note: "Can be used lethally or non-lethally" },
-  { label: "Custom",                    strain: 0,    note: "" },
+export interface AdvPreset {
+  /** Unique; saved as the row's `preset`. */
+  key: string;
+  type: "advantage" | "disadvantage";
+  label: string;
+  /** Fixed strain (ignored when `rule` is set). */
+  strain: number;
+  /** "nonAblative": 5 × the Effect strain at each level. */
+  rule?: "nonAblative";
+  /** What the combat simulator does with it; "" = story only. */
+  mechanic: string;
+  /** Takes skills / amount / who (Skill Bonus, Skill Penalty). */
+  params?: boolean;
+}
+
+/** Row params for Skill Bonus / Skill Penalty presets. */
+export interface AdvParams {
+  skills: string[];
+  element?: string | null;
+  formula: { kind: "effect" | "level" | "ab" | "flat"; k: number; round: "up" | "down" };
+  /** "target": whoever the jutsu is cast on; "caster": its user, whenever used. */
+  who: "target" | "caster";
+}
+
+const A = (key: string, label: string, strain: number, mechanic: string, extra: Partial<AdvPreset> = {}): AdvPreset =>
+  ({ key, type: "advantage", label, strain, mechanic, ...extra });
+const D = (key: string, label: string, strain: number, mechanic: string, extra: Partial<AdvPreset> = {}): AdvPreset =>
+  ({ key, type: "disadvantage", label, strain, mechanic, ...extra });
+
+const SKILL_TIERS: [number, string][] = [
+  [0,  "irrelevant skill"],
+  [10, "minor, relevant-but-noncritical skill"],
+  [20, "major noncritical, or minor important skill"],
+  [30, "major, important skill"],
+  [40, "complete, important skill"],
 ];
 
-// ---------------------------------------------------------------------------
-// Disadvantages (design-time)
-// Note: at-time-of-use modifiers (Available Elemental Source -10,
-// Available Infused Source -40) are NOT design-time — they apply at
-// casting and are NOT entered here.
-// ---------------------------------------------------------------------------
-
-export const COMMON_DISADVANTAGES = [
-  { label: "Breaks Painfully",                 strain: -20,  note: "Damages user when jutsu ends unexpectedly" },
-  { label: "Clear Path to Target",             strain: -5,   note: "Must see target with unobstructed (curved OK) path" },
-  { label: "Clear and Straight Path",          strain: -10,  note: "Must see target with straight unobstructed path" },
-  { label: "Elemental Requirement",            strain: -20,  note: "Cannot cast without nearby source of element. Not available for Wind." },
-  { label: "Skill Penalty (irrelevant, 0)",    strain: 0,    note: "Penalty to skill you wouldn't use with this jutsu anyway" },
-  { label: "Skill Penalty (minor, -10)",       strain: -10,  note: "Minor penalty to relevant-but-noncritical skill" },
-  { label: "Skill Penalty (moderate, -20)",    strain: -20,  note: "Major penalty to noncritical, or minor to important skill" },
-  { label: "Skill Penalty (severe, -30)",      strain: -30,  note: "Major penalty to important skill" },
-  { label: "Skill Penalty (complete, -40)",    strain: -40,  note: "Completely eliminates an important skill for duration" },
-  { label: "Special Requirement",              strain: -20,  note: "Typical range -10 to -30, GM's judgement" },
-  { label: "Static Effect",                    strain: -10,  note: "Effect level cannot be varied at casting time" },
-  { label: "Custom",                           strain: 0,    note: "" },
+export const ADV_PRESETS: AdvPreset[] = [
+  // ── Advantages ──
+  A("reflexive", "Reflexive Casting", 30, "May be used off-turn; jutsu without it are refused off-turn"),
+  A("reflexive-restricted", "Restricted Reflexive Cast", 20, "May be used off-turn (the GM judges the restriction)"),
+  A("affects-initiative", "Affects Initiative", 30, "An Alertness Skill Bonus also adds to initiative when cast before combat"),
+  A("multi-tag-2", "Multi-Taggable (2× total)", 30, "Its aspects can be tagged 2× on one roll"),
+  A("multi-tag-3", "Multi-Taggable (3× total)", 60, "Its aspects can be tagged 3× on one roll"),
+  A("multi-tag-4", "Multi-Taggable (4× total)", 100, "Tagged 4× on one roll; using all 4 costs 1 stress"),
+  A("multi-tag-5", "Multi-Taggable (5× total)", 150, "Tagged 5× on one roll; using all 5 costs 1 stress"),
+  A("non-ablative", "Non-Ablative Armor", 0, "Its armor doesn't wear down", { rule: "nonAblative" }),
+  ...SKILL_TIERS.map(([n, what]) => A(`skill-bonus-${n || 5}`, `Skill Bonus (${what})`, n || 5,
+    "Bonus to the skills named — on the target, or on the user whenever it's used", { params: true })),
+  A("attack-ab", "Attack Bonus: +AB", 30, "+AB on its attack rolls"),
+  A("attack-effect", "Attack Bonus: +Effect", 30, "+Effect on its attack rolls"),
+  A("attack-2effect", "Attack Bonus: +2×Effect", 90, "+2×Effect on its attack rolls"),
+  A("cond-attack-ab", "Conditional Attack Bonus: +AB", 20, "+AB on its attack rolls when the GM ticks “condition met”"),
+  A("block-ab", "Block Bonus: +AB", 30, "+AB when it's rolled to defend"),
+  A("armor-piercing", "Armor-Piercing", 30, "Halves the target's armor"),
+  A("no-counter", "Disallows Counterattack", 50, "Can't be counterattacked"),
+  A("no-counter-20", "Counterattack Immunity (conditional)", 20, "Can't be counterattacked"),
+  A("excludes-melee", "Excludes User + Melee", 30, "Area attacks don't catch the user's melee partners"),
+  A("selective", "Selective Damage", 20, "Area attacks may leave units in the area out"),
+  A("creates-aspect", "Creates Aspect", 30, "An attack that hits also puts an aspect on the target (1 free tag)"),
+  A("tunable-lethality", "Tunable Lethality", 60, ""),
+  A("adjustable-casting-time", "Adjustable Casting Time", 10, ""),
+  A("permanent-effect-10", "Permanent Effect (minor)", 10, ""),
+  A("permanent-effect-30", "Permanent Effect (moderate)", 30, ""),
+  A("permanent-effect-50", "Permanent Effect (major)", 50, ""),
+  A("sealless", "Sealless (QM discretion)", 30, ""),
+  A("moves-target", "Moves Target", 30, ""),
+  A("variable-range", "Variable Range", 15, ""),
+  // ── Disadvantages ──
+  ...SKILL_TIERS.map(([n, what]) => D(`skill-penalty-${n}`, `Skill Penalty (${what})`, -n,
+    "Penalty to the skills named — on the target, or on the user whenever it's used", { params: true })),
+  D("penalty-ab", "Attack Penalty: −AB", -30, "−AB on its attack rolls"),
+  D("cond-malus-ab", "Conditional Attack Malus: −AB", -30, "−AB on its attack rolls when the GM ticks “condition met”"),
+  D("no-stress", "Does Not Deal Stress", -50, "Hits deal no stress (aspects and effects only)"),
+  D("static-effect", "Static Effect", -10, "Always cast at its highest Effect"),
+  D("breaks-painfully", "Breaks Painfully", -20, "If its armor is broken, the user takes the cast Effect as physical stress"),
+  D("elemental-req", "Elemental Requirement", -20, "Refused unless the user ticks “source nearby”; no source discount. Not for Wind."),
+  D("clear-path", "Clear Path to Target", -5, "Refused if walls cut the target off (curves and zigzags are fine)"),
+  D("straight-path", "Clear + Straight Path to Target", -10, "Refused if a wall lies anywhere between user and target"),
+  D("self-damage-max", "Self-Damage at Maximum Power", -40, "Tagging its aspect the maximum times on one roll costs 1 stress"),
+  D("special-requirement-10", "Special Requirement (easy)", -10, ""),
+  D("special-requirement-20", "Special Requirement (moderate)", -20, ""),
+  D("special-requirement-30", "Special Requirement (hard)", -30, ""),
+  D("prerequisite", "Prerequisite skills", -20, ""),
+  D("ongoing-chakra", "Ongoing Chakra Cost", -10, ""),
 ];
+
+export const CUSTOM_PRESET = "custom";
+
+export function presetFor(key: string | undefined | null): AdvPreset | undefined {
+  return key ? ADV_PRESETS.find(p => p.key === key) : undefined;
+}
+
+/** Strain per level of a preset that follows a rule (index 0 = lowest Effect). */
+export function presetStrainPerLevel(p: AdvPreset, effectStrains: number[]): number[] | null {
+  return p.rule === "nonAblative" ? effectStrains.map(s => 5 * s) : null;
+}
 
 // ---------------------------------------------------------------------------
 // Core calculation types and totals
 // ---------------------------------------------------------------------------
 
-export type EffectRangeType = "ab_times" | "custom";
+/** "ab_times": min … round(multiplier × AB) + plus, capped (AB of the jutsu
+ *  level, or of `abSkill`); "fixed": one Effect; "custom": free text only. */
+export type EffectRangeType = "ab_times" | "fixed" | "custom";
 
+/** Read by the combat server too (CombatProfiles.EffectRange). */
 export interface EffectSpec {
   rangeType: EffectRangeType;
   multiplier?: number;
+  /** How multiplier × AB rounds. Default "down". */
+  rounding?: "up" | "down";
+  /** Added after multiplying (AB+4). */
+  plus?: number;
+  /** Lowest Effect: 0 or 1 (default 1). */
+  min?: number;
+  /** Highest Effect regardless of AB ("max 3"). */
+  cap?: number | null;
+  /** The Effect of a "fixed" sheet. */
+  fixed?: number;
+  /** Use this skill's AB instead of the jutsu level's (e.g. Medical Ninjutsu). */
+  abSkill?: string | null;
   formula: string;
+  /** Effect strain per level, index 0 = the lowest Effect. */
   strainPerLevel: number[];
 }
 
@@ -312,18 +396,54 @@ export interface JutsuRow {
   key: string;
   label?: string;
   strain?: number | null;
+  /** Strain per Effect level (index 0 = the lowest Effect). */
   strainPerLevel?: number[];
+  /** Value per Effect level: zones (Range), boxes (Durability), weapon
+   *  rating (Weapons), text (AOE). Combat reads the numbers. */
+  valuePerLevel?: (number | string)[];
   value?: string;
   note?: string;
+  /** Advantage / disadvantage preset key (ADV_PRESETS). */
+  preset?: string;
+  /** Skill Bonus / Penalty params. */
+  params?: AdvParams;
+  /** Durability in formula mode (k×Effect, level÷k, k×AB, flat). Combat
+   *  evaluates it per cast (CombatProfiles → AbilityProfile.DurabilityAt). */
+  formula?: EffectFormula;
+  /** Durability formulas on level / AB: the jutsu level the strain was
+   *  priced at (the caster's real level isn't known at design time). */
+  pricedAtLevel?: number;
+}
+
+/** Legacy single-buff block (before `effects`); still read on load. */
+export interface JutsuBuff {
+  target: "skill" | "element";
+  skill?: string;
+  element?: string;
+  perEffect: number;
 }
 
 export interface JutsuFeatures {
   rows: JutsuRow[];
   effectSpec: EffectSpec;
   notes?: string;
+  /** What casting it does on the combat board (Combat/JutsuEffects.cs). */
+  effects?: CombatEffectsSpec;
+  /** Legacy — converted to `effects` when loaded. */
+  buff?: JutsuBuff;
   // Legacy fallback fields
   effectFormula?: string;
   effectStrainPerLevel?: number[];
+}
+
+/** Effects a sheet can be cast at, lowest first. AB-based sheets list
+ *  `count` levels from the minimum, since the caster's AB isn't known here. */
+export function effectLevelsFor(spec: Pick<EffectSpec, "rangeType" | "min" | "fixed" | "cap">, count: number): number[] {
+  if (spec.rangeType === "fixed") return [Math.max(0, spec.fixed ?? 1)];
+  const min = spec.min === 0 ? 0 : 1;
+  let n = Math.max(1, count);
+  if (spec.cap && spec.cap > 0) n = Math.min(n, Math.max(1, spec.cap - min + 1));
+  return Array.from({ length: n }, (_, i) => min + i);
 }
 
 /**

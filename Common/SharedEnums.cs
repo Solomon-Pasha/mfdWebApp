@@ -25,6 +25,8 @@ public enum JutsuType
     Sprint,
     Maneuver,
     Utility,        // non-combat techniques (e.g. Furrowed Brow of the Earth Mother)
+    Buff,           // grants a roll bonus to a skill or an element (Skill Bonus jutsu);
+                    // appended last because the column stores the enum's number
 }
 
 public enum JutsuElement

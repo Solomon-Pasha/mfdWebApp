@@ -15,6 +15,8 @@ public sealed class FatedToDieDbContext : DbContext
     }
 
     public DbSet<CharacterEntity> Characters => Set<CharacterEntity>();
+    public DbSet<CharacterVersionEntity> CharacterVersions => Set<CharacterVersionEntity>();
+    public DbSet<CharacterBranchEntity> CharacterBranches => Set<CharacterBranchEntity>();
     public DbSet<SkillEntity> Skills => Set<SkillEntity>();
     public DbSet<CharacterSkillEntity> CharacterSkills => Set<CharacterSkillEntity>();
     public DbSet<JutsuEntity> Jutsu => Set<JutsuEntity>();
@@ -39,6 +41,8 @@ public sealed class FatedToDieDbContext : DbContext
             entity.Property(c => c.Name).HasMaxLength(200).IsRequired();
             entity.Property(c => c.DataJson).IsRequired();
 
+            entity.Property(c => c.ActiveBranch).HasMaxLength(64).HasDefaultValue("main");
+
             entity.HasIndex(c => c.OwnerId);
 
             entity.HasMany(c => c.CharacterSkills)
@@ -54,6 +58,44 @@ public sealed class FatedToDieDbContext : DbContext
             entity.HasMany<TechHackingProjectEntity>()
                   .WithOne(p => p.Character)
                   .HasForeignKey(p => p.CharacterId)
+                  .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // ----------------------------------------------------------------
+        // Character version history (snapshots + branch pointers)
+        // ----------------------------------------------------------------
+        modelBuilder.Entity<CharacterVersionEntity>(entity =>
+        {
+            entity.HasKey(v => v.Id);
+            entity.Property(v => v.Id).HasMaxLength(64);
+            entity.Property(v => v.CharacterId).HasMaxLength(64).IsRequired();
+            entity.Property(v => v.BranchName).HasMaxLength(64).IsRequired();
+            entity.Property(v => v.ParentVersionId).HasMaxLength(64);
+            entity.Property(v => v.Message).HasMaxLength(500);
+            entity.Property(v => v.AuthorId).HasMaxLength(64).IsRequired();
+            entity.Property(v => v.SnapshotJson).IsRequired();
+            entity.Property(v => v.ContentHash).HasMaxLength(64).IsRequired();
+
+            entity.HasOne(v => v.Character)
+                  .WithMany()
+                  .HasForeignKey(v => v.CharacterId)
+                  .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasIndex(v => new { v.CharacterId, v.Number }).IsUnique();
+        });
+
+        modelBuilder.Entity<CharacterBranchEntity>(entity =>
+        {
+            entity.HasKey(b => new { b.CharacterId, b.Name });
+            entity.Property(b => b.CharacterId).HasMaxLength(64);
+            entity.Property(b => b.Name).HasMaxLength(64);
+            entity.Property(b => b.HeadVersionId).HasMaxLength(64).IsRequired();
+            entity.Property(b => b.BaseVersionId).HasMaxLength(64);
+            entity.Property(b => b.CreatedBy).HasMaxLength(64).IsRequired();
+
+            entity.HasOne(b => b.Character)
+                  .WithMany()
+                  .HasForeignKey(b => b.CharacterId)
                   .OnDelete(DeleteBehavior.Cascade);
         });
 

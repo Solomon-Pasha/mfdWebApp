@@ -426,6 +426,9 @@ export default function CombatSetupPage() {
     <div style={s.page}>
       <div style={s.shell}>
         <header style={s.header}>
+          <button type="button" style={s.backLink} onClick={() => navigate("/characters?tab=combat")}>
+            ← Back to Combat
+          </button>
           <p style={s.eyebrow}>Combat simulator</p>
           <h1 style={s.title}>New combat</h1>
         </header>
@@ -613,6 +616,17 @@ const s: Record<string, React.CSSProperties> = {
     borderBottom: "1px solid #2A2A30",
     paddingBottom: "1rem",
     marginBottom: "2rem",
+  },
+  backLink: {
+    background: "transparent",
+    border: "none",
+    padding: 0,
+    marginBottom: "0.75rem",
+    color: "#B08D57",
+    fontFamily: "'Barlow Condensed', sans-serif",
+    fontSize: "14px",
+    letterSpacing: "0.03em",
+    cursor: "pointer",
   },
   eyebrow: {
     fontFamily: "'Barlow Condensed', sans-serif",

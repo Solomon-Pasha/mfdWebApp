@@ -10,12 +10,14 @@
 //   • consequences on either unit
 // Each pick adds +AB of the unmodified rank being rolled. Board aspects use
 // a free tag the roller holds before costing 1 FP. One invoke per aspect
-// per roll. This is a preview — the server (CombatController.PlanInvokes)
+// per roll, or up to its Multi-Taggable count (click cycles 0 … max).
+// Power-up aspects from jutsu only show on the rolls they help, and using
+// a 4×+ one its maximum times on one roll costs 1 stress. This is a preview — the server (CombatController.PlanInvokes)
 // re-checks every pick, pays for it and refuses with 409 if it can't.
 // ---------------------------------------------------------------------------
 
-import { ab } from "./abilities";
-import type { CombatAspect, CombatEntity, CombatZone } from "./types";
+import { ab, describeSkills, matchesSkill } from "./abilities";
+import type { AbilityProfile, CombatAspect, CombatEntity, CombatZone } from "./types";
 
 /** Mirrors InvokeRef in CombatController.cs — set exactly one field. */
 export interface InvokeRef {
@@ -31,7 +33,16 @@ export interface InvokeOption {
   source: string;
   /** Free tags the roller holds on it (sheet aspects never have any). */
   freeTags: number;
+  /** Times it may be invoked on one roll (Multi-Taggable). */
+  maxPerRoll: number;
+  /** Max uses on one roll cost 1 stress (4× Multi-Taggable). */
+  stressAtMax: boolean;
+  /** Rolls it helps, for the tooltip. */
+  only: string | null;
 }
+
+/** How many times each option is picked (key → count). */
+export type InvokePicks = Map<string, number>;
 
 /** Everything `roller` could invoke on a roll against `opponent`. */
 export function invokeOptions(
@@ -39,18 +50,28 @@ export function invokeOptions(
   opponent: CombatEntity,
   sceneAspects: CombatAspect[],
   zones: (CombatZone | null | undefined)[],
+  rolled: AbilityProfile | null = null,
 ): InvokeOption[] {
   const out: InvokeOption[] = [];
   const seen = new Set<string>();
-  const addAspect = (a: { id: string; text: string; tags: Record<string, number> }, source: string) => {
+  const addAspect = (a: { id: string; text: string; tags: Record<string, number> } & Partial<CombatAspect>, source: string) => {
     if (seen.has(a.id)) return;
     seen.add(a.id);
-    out.push({ key: a.id, ref: { aspectId: a.id }, text: a.text, source, freeTags: a.tags[roller.id] ?? 0 });
+    // Power-up aspects only help the rolls they name (PlanInvokes agrees)
+    if (a.tagSkills?.length && (!rolled || !matchesSkill(a.tagSkills, rolled))) return;
+    out.push({
+      key: a.id, ref: { aspectId: a.id }, text: a.text, source, freeTags: a.tags[roller.id] ?? 0,
+      maxPerRoll: Math.max(1, a.multiTaggable ?? 1), stressAtMax: !!a.stressAtMax,
+      only: a.tagSkills?.length ? describeSkills(a.tagSkills) : null,
+    });
   };
 
   for (const text of roller.characterAspectTexts) {
     if (roller.usedCharacterAspects.includes(text)) continue;
-    out.push({ key: `sheet:${text}`, ref: { sheetAspect: text }, text, source: "Sheet", freeTags: 0 });
+    out.push({
+      key: `sheet:${text}`, ref: { sheetAspect: text }, text, source: "Sheet", freeTags: 0,
+      maxPerRoll: 1, stressAtMax: false, only: null,
+    });
   }
   const units = roller.id === opponent.id ? [roller] : [roller, opponent];
   for (const u of units) {
@@ -65,24 +86,40 @@ export function invokeOptions(
   return out.sort((a, b) => Number(b.freeTags > 0) - Number(a.freeTags > 0));
 }
 
-/** Cost and bonus of a set of picks, mirroring the server's order. */
-export function invokeTotals(options: InvokeOption[], picked: Set<string>, rank: number) {
-  const chosen = options.filter(o => picked.has(o.key));
-  const fp = chosen.filter(o => o.freeTags === 0).length;
-  return { chosen, fp, bonus: chosen.length * ab(rank) };
+/** Cost and bonus of a set of picks, mirroring the server's order: free
+ *  tags first, then 1 FP per invoke. `chosen` repeats an option per use. */
+export function invokeTotals(options: InvokeOption[], picked: InvokePicks, rank: number) {
+  const chosen: InvokeOption[] = [];
+  let fp = 0;
+  let stress = 0;
+  for (const o of options) {
+    const n = Math.min(picked.get(o.key) ?? 0, o.maxPerRoll);
+    for (let i = 0; i < n; i++) chosen.push(o);
+    fp += Math.max(0, n - o.freeTags);
+    if (o.stressAtMax && o.maxPerRoll >= 4 && n === o.maxPerRoll) stress++;
+  }
+  return { chosen, fp, stress, bonus: chosen.length * ab(rank) };
+}
+
+/** Next count for a click: 0 → 1 → … → max → 0. */
+export function cyclePick(picked: InvokePicks, o: InvokeOption): InvokePicks {
+  const next = new Map(picked);
+  const n = (picked.get(o.key) ?? 0) + 1;
+  if (n > o.maxPerRoll) next.delete(o.key); else next.set(o.key, n);
+  return next;
 }
 
 interface InvokePickerProps {
   roller: CombatEntity;
   options: InvokeOption[];
-  picked: Set<string>;
+  picked: InvokePicks;
   /** Unmodified rank of what's being rolled — sets the per-invoke bonus. */
   rank: number;
-  onToggle: (key: string) => void;
+  onToggle: (option: InvokeOption) => void;
 }
 
 export default function InvokePicker({ roller, options, picked, rank, onToggle }: InvokePickerProps) {
-  const { fp, bonus } = invokeTotals(options, picked, rank);
+  const { fp, bonus, stress, chosen } = invokeTotals(options, picked, rank);
   const short = fp > roller.fatePoints;
 
   return (
@@ -90,7 +127,7 @@ export default function InvokePicker({ roller, options, picked, rank, onToggle }
       <div style={st.head}>
         <span>{roller.name} invokes</span>
         <span style={{ ...st.totals, color: short ? "#D94A4A" : "#8C8A7E" }}>
-          {picked.size > 0 ? `+${bonus} · ` : ""}{fp}/{roller.fatePoints} FP
+          {chosen.length > 0 ? `+${bonus} · ` : ""}{fp}/{roller.fatePoints} FP{stress ? ` · ${stress} stress` : ""}
         </span>
       </div>
       {options.length === 0 ? (
@@ -98,17 +135,21 @@ export default function InvokePicker({ roller, options, picked, rank, onToggle }
       ) : (
         <div style={st.chips}>
           {options.map(o => {
-            const on = picked.has(o.key);
+            const n = picked.get(o.key) ?? 0;
+            const on = n > 0;
             return (
               <button
                 key={o.key}
                 type="button"
                 style={{ ...st.chip, ...(on ? st.chipOn : {}) }}
-                onClick={() => onToggle(o.key)}
+                onClick={() => onToggle(o)}
                 aria-pressed={on}
-                title={`${o.source} · +${ab(rank)} · ${o.freeTags > 0 ? `free tag (${o.freeTags} held)` : "costs 1 Fate Point"}`}
+                title={`${o.source} · +${ab(rank)} each · ${o.freeTags > 0 ? `free tag (${o.freeTags} held)` : "costs 1 Fate Point"}` +
+                  (o.maxPerRoll > 1 ? ` · up to ${o.maxPerRoll}× per roll (click to add)` : "") +
+                  (o.only ? ` · only ${o.only}` : "") +
+                  (o.stressAtMax ? ` · ${o.maxPerRoll} on one roll costs 1 stress` : "")}
               >
-                <span>{o.text}</span>
+                <span>{o.text}{o.maxPerRoll > 1 && on ? ` ×${n}` : ""}</span>
                 <span style={{ ...st.cost, color: o.freeTags > 0 ? "#5CA88A" : "#B08D57" }}>
                   {o.freeTags > 0 ? "tag" : "FP"}
                 </span>

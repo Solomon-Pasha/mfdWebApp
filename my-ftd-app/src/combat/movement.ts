@@ -46,7 +46,58 @@ export function sharedBorder(a: CombatZone, b: CombatZone): number | null {
   const x = borderOf(a, dir);
   const y = borderOf(b, OPPOSITE[dir]);
   if (x < 0 || y < 0) return -1;
-  return Math.max(x, y);
+  // Zone effects raise borders into / out of their zones (mirrors EdgeCost)
+  return Math.max(x, y, a.borderAtLeast ?? 0, b.borderAtLeast ?? 0)
+    + Math.max(a.borderAdd ?? 0, b.borderAdd ?? 0);
+}
+
+/**
+ * Cost of a movement jutsu's route — mirrors CombatSession.JutsuMoveCost.
+ * Ruling: 1 + Border per zone like a Sprint, with `ignore` border points
+ * waived in total; walls stop it; `straight` keeps to one row / column.
+ * Null if there's no way; compare with the jutsu's zones.
+ */
+export function jutsuMoveCost(zones: CombatZone[], from: CombatZone, to: CombatZone,
+  maxSteps: number, ignore: number, straight: boolean): number | null {
+  if (from.id === to.id) return 0;
+  const byPos = new Map(zones.map(z => [`${z.position.x},${z.position.y}`, z]));
+  if (straight) {
+    const dx = Math.sign(to.position.x - from.position.x), dy = Math.sign(to.position.y - from.position.y);
+    if (dx !== 0 && dy !== 0) return null;
+    let steps = 0, borders = 0, cur = from;
+    while (cur.id !== to.id) {
+      const next = byPos.get(`${cur.position.x + dx},${cur.position.y + dy}`);
+      if (!next) return null;
+      const c = edgeCost(cur, next);
+      if (c === null) return null;
+      steps++; borders += c - 1; cur = next;
+    }
+    return steps + Math.max(0, borders - ignore);
+  }
+  let best = new Map<string, number>([[from.id, 0]]);
+  const byId = new Map(zones.map(z => [z.id, z]));
+  let answer: number | null = null;
+  for (let k = 1; k <= Math.max(1, maxSteps); k++) {
+    const next = new Map<string, number>();
+    for (const [zid, b] of best) {
+      const z = byId.get(zid)!;
+      for (const d of DIRS) {
+        const n = byPos.get(`${z.position.x + d.dx},${z.position.y + d.dy}`);
+        if (!n) continue;
+        const c = edgeCost(z, n);
+        if (c === null) continue;
+        const nb = b + c - 1;
+        if (!next.has(n.id) || nb < next.get(n.id)!) next.set(n.id, nb);
+      }
+    }
+    best = next;
+    const bb = best.get(to.id);
+    if (bb !== undefined) {
+      const cost = k + Math.max(0, bb - ignore);
+      if (answer === null || cost < answer) answer = cost;
+    }
+  }
+  return answer;
 }
 
 /** Shifts to step from one zone into an adjacent one, or null if impassable. */

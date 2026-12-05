@@ -2,11 +2,19 @@
 // combat/InspectPanel.tsx
 // Right-click inspection panels for zones and entities.
 // Rendered as fixed-position React components floating over the Pixi canvas.
+//
+// A unit's own details live at the bottom of its SkillsPanel, built from
+// EntityCondition (rules: Shifts and Stress, Consequences and Injury — both
+// stress tracks box by box, stress waiting on consequences, and the Mild /
+// Moderate / Severe slots of each track) and EntityDetails (chakra, Fate
+// Points, buffs, armor, aspects). Picking a unit from a tile's list opens
+// that same panel.
 // ---------------------------------------------------------------------------
 
 import { useState, useRef, useCallback } from "react";
-import type { CombatAspect, CombatEntity, CombatZone, CardinalDir } from "./types";
+import type { ActiveConstruct, ActiveZoneEffect, CombatAspect, CombatEntity, CombatZone, CardinalDir, Severity, StressTrack, StressTrackKind } from "./types";
 import { MAX_ENTITIES_PER_ZONE } from "./types";
+import { buffTargetText, buffValue, describeSkills } from "./abilities";
 
 // ── useDraggable hook ─────────────────────────────────────────────────────────
 // Returns pointer-event handlers for a drag handle and the current offset
@@ -145,6 +153,11 @@ export function ZonePicker({
   );
 }
 
+/** How long a buff / zone effect / construct lasts, for the panels. */
+function untilText(last: number | null | undefined, round: number) {
+  return last === null || last === undefined ? "rest of fight" : last <= round ? "ends this round" : `until end of round ${last}`;
+}
+
 // ── Zone panel ───────────────────────────────────────────────────────────────
 
 interface ZonePanelProps {
@@ -158,6 +171,16 @@ interface ZonePanelProps {
   onAddCharacter?: () => void;
   /** Sets a border (mirrored onto the neighbouring zone). Omit for read-only. */
   onSetBorder?: (dir: CardinalDir, value: number) => void;
+  /** Zone effects covering this zone (Wind Wall, mist, hazards). */
+  zoneEffects?: ActiveZoneEffect[];
+  /** Constructs in this zone (barriers, persistent jutsu). */
+  constructs?: ActiveConstruct[];
+  nameOf?: (entityId: string) => string;
+  round?: number;
+  onEndZoneEffect?: (effectId: string) => void;
+  onEndConstruct?: (constructId: string) => void;
+  /** GM: put stress on a barrier by hand. */
+  onDamageConstruct?: (constructId: string, amount: number) => void;
 }
 
 const BORDER_MIN = -1;   // impassable
@@ -169,6 +192,8 @@ function borderText(v: number) {
 
 export function ZonePanel({
   zone, x, y, highlightEdge, onHighlight, onClose, onAddCharacter, onSetBorder,
+  zoneEffects = [], constructs = [], nameOf = id => id, round = 0,
+  onEndZoneEffect, onEndConstruct, onDamageConstruct,
 }: ZonePanelProps) {
   const count = zone.entityIds.length;
   const full  = count >= MAX_ENTITIES_PER_ZONE;
@@ -230,7 +255,56 @@ export function ZonePanel({
           );
         })}
       </div>
-      <p style={p.empty}>Cost to cross = 1 + border · −1 = wall</p>
+      <p style={p.empty}>
+        Cost to cross = 1 + border · −1 = wall
+        {(zone.borderAtLeast ?? 0) > 0 || (zone.borderAdd ?? 0) > 0
+          ? ` · jutsu: ${zone.borderAtLeast ? `at least ${zone.borderAtLeast}` : ""}${zone.borderAtLeast && zone.borderAdd ? ", " : ""}${zone.borderAdd ? `+${zone.borderAdd}` : ""} on every side`
+          : ""}
+      </p>
+
+      {(zoneEffects.length > 0 || constructs.length > 0) && <p style={p.sectionHead}>Jutsu here</p>}
+      {zoneEffects.map(e => (
+        <div key={e.id} style={p.buffRow}>
+          <span style={p.buffText}>
+            {e.name}
+            <span style={p.buffSub}>
+              from {nameOf(e.casterId)} (Effect {e.effect}) · {e.zoneLabel}
+              {e.borderAtLeast > 0 ? ` · borders ≥ ${e.borderAtLeast}` : ""}
+              {e.borderAdd > 0 ? ` · borders +${e.borderAdd}` : ""}
+              {e.buffs.map(b => ` · ${b.bonus >= 0 ? "+" : "−"}${Math.abs(b.bonus)} ${b.element ?? describeSkills(b.skills)}`).join("")}
+              {e.hazardStress > 0 ? ` · ${e.hazardStress} stress / round` : ""}
+              {e.hazardAttack != null ? ` · attacks at ${e.hazardAttack}${e.hazardDefence ? ` vs ${e.hazardDefence}` : ""} / round` : ""}
+              {" · "}{untilText(e.expiresAfterRound, round)}
+            </span>
+          </span>
+          {onEndZoneEffect && (
+            <button style={p.buffRemove} onClick={() => onEndZoneEffect(e.id)} title="End this zone effect now">✕</button>
+          )}
+        </div>
+      ))}
+      {constructs.map(c => (
+        <div key={c.id} style={p.buffRow}>
+          <span style={p.buffText}>
+            {c.name}
+            <span style={p.buffSub}>
+              {c.kind === "barrier"
+                ? `barrier · TN ${c.tn} · ${c.boxes.map(b => (b ? "■" : "□")).join("")}`
+                : "persistent — no CP to use again"}
+              {" · "}from {nameOf(c.casterId)}
+              {c.protectedIds.length ? ` · shields ${c.protectedIds.map(nameOf).join(", ")}` : ""}
+              {c.trappedIds.length ? ` · holds ${c.trappedIds.map(nameOf).join(", ")}` : ""}
+              {" · "}{untilText(c.expiresAfterRound, round)}
+            </span>
+          </span>
+          {c.kind === "barrier" && onDamageConstruct && (
+            <button style={p.buffRemove} title="GM: 1 stress to the barrier"
+              onClick={() => onDamageConstruct(c.id, 1)}>−1</button>
+          )}
+          {onEndConstruct && (
+            <button style={p.buffRemove} onClick={() => onEndConstruct(c.id)} title="Break / dismiss it now">✕</button>
+          )}
+        </div>
+      ))}
 
       <p style={p.sectionHead}>Zone aspects</p>
       {zone.zoneAspects.length === 0
@@ -258,14 +332,34 @@ export function ZonePanel({
   );
 }
 
-// ── Entity panel ─────────────────────────────────────────────────────────────
-
-interface EntityPanelProps {
-  entity: CombatEntity;
-  x: number;
-  y: number;
-  onClose: () => void;
+/** One stress track, box by box, with any stress waiting on consequences. */
+function StressRow({ label, track, pending }: { label: string; track: StressTrack; pending: number }) {
+  const used = track.filled.filter(Boolean).length;
+  return (
+    <div style={p.stressRow}>
+      <span style={p.stressLabel}>{label}</span>
+      <span style={p.stressBoxes}>
+        {track.filled.map((f, i) => (
+          <span key={i} style={{ ...p.stressBox, ...(f ? p.stressBoxFilled : {}) }} title={`Box ${i + 1}${f ? " — marked" : ""}`}>
+            {i + 1}
+          </span>
+        ))}
+      </span>
+      <span style={p.stressCount}>{used}/{track.boxCount}</span>
+      {pending > 0 && <span style={p.stressPending} title="Stress that overflowed — needs consequences">+{pending} over</span>}
+    </div>
+  );
 }
+
+// ── Entity condition and details ─────────────────────────────────────────────
+// Shown at the bottom of the unit's SkillsPanel (the one panel a unit opens,
+// whether clicked on the board or picked from a tile's list).
+
+const SEVERITIES: { sev: Severity; penalty: number }[] = [
+  { sev: "Mild", penalty: -2 },
+  { sev: "Moderate", penalty: -3 },
+  { sev: "Severe", penalty: -4 },
+];
 
 const SEV_COLOUR = {
   Mild:     "#D9A44A",
@@ -273,27 +367,128 @@ const SEV_COLOUR = {
   Severe:   "#D94A4A",
 } as const;
 
-export function EntityPanel({ entity, x, y, onClose }: EntityPanelProps) {
-  const title = (
+/** Stress tracks box by box (with overflow waiting on consequences) and the
+ *  Mild / Moderate / Severe consequence slots of each track. */
+export function EntityCondition({ entity }: { entity: CombatEntity }) {
+  const pending = (track: StressTrackKind) =>
+    entity.pendingStress.filter(ps => ps.track === track).reduce((n, ps) => n + ps.amount, 0);
+  return (
     <>
-      {entity.name}
-      {entity.isTakenOut && <span style={p.takenOut}>TAKEN OUT</span>}
+      <p style={p.sectionHead}>Stress</p>
+      <StressRow label="Physical" track={entity.physicalStress} pending={pending("Physical")} />
+      <StressRow label="Mental" track={entity.mentalStress} pending={pending("Mental")} />
+
+      <p style={p.sectionHead}>Consequences</p>
+      {(["Physical", "Mental"] as StressTrackKind[]).map(track => (
+        <div key={track} style={p.consTrack}>
+          <span style={p.consTrackLabel}>{track}</span>
+          {SEVERITIES.map(({ sev, penalty }) => {
+            const c = entity.consequences.find(x => x.track === track && x.severity === sev);
+            return (
+              <div key={sev} style={{ ...p.consequenceRow, opacity: c ? 1 : 0.5 }}>
+                <span style={{ ...p.sevBadge, color: SEV_COLOUR[sev], borderColor: SEV_COLOUR[sev] }}>
+                  {sev} {penalty}
+                </span>
+                <span style={c ? p.consequenceText : p.empty}>{c ? c.text : "open"}</span>
+              </div>
+            );
+          })}
+        </div>
+      ))}
     </>
   );
+}
+
+interface EntityDetailsProps {
+  entity: CombatEntity;
+  /** Current round, to show when buffs run out. */
+  round: number;
+  /** Names of units by id, for "cast by …". */
+  nameOf: (entityId: string) => string;
+  /** End a buff early (dispelled / GM). Omitted once the fight is over. */
+  onRemoveBuff?: (buffId: string) => void;
+  /** Switch a buff to / from its alternate value (e.g. while moving). */
+  onToggleAlt?: (buffId: string, useAlt: boolean) => void;
+  /** End jutsu armor early. */
+  onRemoveArmor?: (armorId: string) => void;
+}
+
+/** Chakra, Fate Points, active buffs, armor, initiative bonuses and aspects. */
+export function EntityDetails({ entity, round, nameOf, onRemoveBuff, onToggleAlt, onRemoveArmor }: EntityDetailsProps) {
+  const until = (last: number | null | undefined) => untilText(last, round);
   return (
-    <DraggablePanel x={x} y={y} title={title} onClose={onClose}>
-      <p style={p.sectionHead}>Consequences</p>
-      {entity.consequences.length === 0
-        ? <p style={p.empty}>None</p>
-        : entity.consequences.map(c => (
-          <div key={c.id} style={p.consequenceRow}>
-            <span style={{ ...p.sevBadge, color: SEV_COLOUR[c.severity], borderColor: SEV_COLOUR[c.severity] }}>
-              {c.severity}
+    <>
+      <div style={p.resourceRow}>
+        {entity.chakraMax > 0 && (
+          <span>
+            <span style={p.resourceLabel}>Chakra </span>
+            <span style={{ color: entity.chakraCurrent < 0 ? "#D94A4A" : "#E8E3D3" }}>
+              {entity.chakraCurrent}/{entity.chakraMax}
             </span>
-            <span style={p.consequenceText}>{c.text}</span>
+          </span>
+        )}
+        <span><span style={p.resourceLabel}>Fate </span>{entity.fatePoints}</span>
+      </div>
+
+      <p style={p.sectionHead}>Buffs &amp; debuffs</p>
+      {entity.buffs.length === 0
+        ? <p style={p.empty}>None</p>
+        : entity.buffs.map(b => {
+          const v = buffValue(b, entity);
+          return (
+          <div key={b.id} style={p.buffRow}>
+            <span style={{ ...p.buffBonus, color: v < 0 ? "#D94A4A" : "#5CA88A" }}>{v >= 0 ? `+${v}` : `−${-v}`}</span>
+            <span style={p.buffText}>
+              {buffTargetText(b)}
+              <span style={p.buffSub}>
+                {b.sourceName} (Effect {b.effect}){b.casterId !== entity.id ? ` · from ${nameOf(b.casterId)}` : ""}
+                {b.linkedArmorId ? " · = armor" : ""}
+                {" · "}{until(b.expiresAfterRound)}
+              </span>
+              {b.altBonus !== null && onToggleAlt && (
+                <label style={p.altToggle} title="GM: switch to the alternate value">
+                  <input type="checkbox" checked={b.useAlt} onChange={e => onToggleAlt(b.id, e.target.checked)} />
+                  {b.altLabel ?? "alt"} ({b.altBonus >= 0 ? "+" : ""}{b.altBonus})
+                </label>
+              )}
+            </span>
+            {onRemoveBuff && (
+              <button style={p.buffRemove} onClick={() => onRemoveBuff(b.id)} title="End this buff now (dispelled / GM)">
+                ✕
+              </button>
+            )}
           </div>
-        ))
+          );
+        })
       }
+
+      {(entity.armors ?? []).length > 0 && (
+        <>
+          <p style={p.sectionHead}>Armor</p>
+          {entity.armors.map(a => (
+            <div key={a.id} style={p.buffRow}>
+              <span style={p.buffBonus}>{a.rating}</span>
+              <span style={p.buffText}>
+                {a.sourceName}
+                <span style={p.buffSub}>
+                  {a.ablative ? "ablative" : "non-ablative"}{a.energy ? " · vs energy too" : " · not vs energy"}
+                  {" · "}{until(a.expiresAfterRound)}
+                </span>
+              </span>
+              {onRemoveArmor && (
+                <button style={p.buffRemove} onClick={() => onRemoveArmor(a.id)} title="End this armor now">✕</button>
+              )}
+            </div>
+          ))}
+          <p style={p.empty}>Highest rating applies; halved vs Lightning / armor-piercing.</p>
+        </>
+      )}
+
+      {(entity.initiativeBonuses ?? []).length > 0 && (
+        <p style={p.buffSub}>
+          Initiative: {entity.initiativeBonuses.map(b => `+${b.bonus} ${b.sourceName}`).join(", ")} (highest counts at start)
+        </p>
+      )}
 
       <p style={p.sectionHead}>Character aspects</p>
       {entity.characterAspectTexts.length === 0
@@ -314,7 +509,7 @@ export function EntityPanel({ entity, x, y, onClose }: EntityPanelProps) {
         ? <p style={p.empty}>None</p>
         : entity.temporaryAspects.map(a => <AspectRow key={a.id} aspect={a} />)
       }
-    </DraggablePanel>
+    </>
   );
 }
 
@@ -330,6 +525,16 @@ function AspectRow({ aspect }: { aspect: CombatAspect }) {
         {aspect.multiTaggable > 1 && <span style={p.multiTag}>×{aspect.multiTaggable}</span>}
         <span style={p.tags}>{totalTags} tag{totalTags !== 1 ? "s" : ""}</span>
       </div>
+      {(aspect.tagSkills?.length || aspect.refreshTags != null || aspect.boundZoneId || aspect.stressAtMax) && (
+        <span style={p.buffSub}>
+          {[
+            aspect.tagSkills?.length ? `only ${describeSkills(aspect.tagSkills)}` : null,
+            aspect.refreshTags != null ? `refills to ${aspect.refreshTags} each round` : null,
+            aspect.boundZoneId ? "lost on leaving the zone" : null,
+            aspect.stressAtMax ? `${aspect.multiTaggable} on one roll = 1 stress` : null,
+          ].filter(Boolean).join(" · ")}
+        </span>
+      )}
     </div>
   );
 }
@@ -462,6 +667,38 @@ const p: Record<string, React.CSSProperties> = {
     lineHeight: 1,
     padding: 0,
     cursor: "pointer",
+  },
+  stressRow: { display: "flex", alignItems: "center", gap: "0.4rem", padding: "2px 0" },
+  stressLabel: { width: "56px", fontSize: "12px", color: "#B8B3A3" },
+  stressBoxes: { display: "flex", gap: "3px", flexWrap: "wrap" },
+  stressBox: {
+    width: "18px", height: "18px", display: "inline-flex", alignItems: "center", justifyContent: "center",
+    border: "1px solid #4A4A52", borderRadius: "2px", background: "#15151A",
+    fontFamily: "'IBM Plex Mono', monospace", fontSize: "9px", color: "#5C5A50",
+  },
+  stressBoxFilled: { background: "#A8332B", borderColor: "#D4564E", color: "#E8E3D3" },
+  stressCount: { fontFamily: "'IBM Plex Mono', monospace", fontSize: "10px", color: "#8C8A7E" },
+  stressPending: {
+    fontFamily: "'IBM Plex Mono', monospace", fontSize: "9px", color: "#D94A4A",
+    border: "1px solid #D94A4A", borderRadius: "3px", padding: "0 4px",
+  },
+  consTrack: { display: "flex", flexDirection: "column", marginBottom: "2px" },
+  consTrackLabel: { fontSize: "11px", color: "#8C8A7E" },
+  resourceRow: {
+    display: "flex", gap: "1rem", fontFamily: "'IBM Plex Mono', monospace", fontSize: "12px",
+    color: "#E8E3D3", margin: "6px 0 2px",
+  },
+  resourceLabel: { color: "#5C5A50" },
+  buffRow: { display: "flex", alignItems: "center", gap: "0.45rem", padding: "2px 0" },
+  buffBonus: { fontFamily: "'IBM Plex Mono', monospace", fontSize: "12px", color: "#5CA88A", minWidth: "26px" },
+  buffText: { display: "flex", flexDirection: "column", flex: 1, fontSize: "13px", color: "#E8E3D3" },
+  buffSub: { fontSize: "10px", color: "#8C8A7E" },
+  altToggle: {
+    display: "flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "#B08D57", cursor: "pointer",
+  },
+  buffRemove: {
+    background: "transparent", border: "1px solid #3A3A40", borderRadius: "3px", color: "#8C8A7E",
+    cursor: "pointer", fontSize: "10px", padding: "1px 4px",
   },
   consequenceRow: {
     display: "flex",

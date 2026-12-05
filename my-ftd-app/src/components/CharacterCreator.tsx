@@ -24,6 +24,15 @@
 // Condition (ConditionPanel): stress box marks and current CP are edited
 // here and sent with the save; the server resizes tracks and caps CP.
 //
+// Version history (CharacterHistoryPanel, VersionCompare): in edit mode
+// every save is also committed as an immutable version on the active
+// branch (PUT sheet → sync jutsu → POST /versions). From the history panel
+// a version can be viewed read-only (the form is filled from its snapshot
+// and locked), restored (saved as a new version on the current branch) or
+// branched from. Switching branch checks it out on the server: the live
+// sheet — the one combat uses — becomes that branch's latest version. XP
+// costs come from lib/xpCost.ts, shared with the compare view.
+//
 // The ledger shows a bar chart of entries per Aspect Bonus
 // (SkillPyramidChart) so the pyramid is readable at a glance.
 //
@@ -33,7 +42,7 @@
 // accompanying chat response for the full rationale.
 // ---------------------------------------------------------------------------
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   SKILL_CATEGORIES,
   aspectBonusForRank,
@@ -46,6 +55,18 @@ import {
 import { useSkills } from "../lib/useSkills";
 import SkillPyramidChart, { type PyramidEntry } from "./SkillPyramidChart";
 import ConditionPanel, { fitBoxes } from "./ConditionPanel";
+import CharacterHistoryPanel from "./CharacterHistoryPanel";
+import VersionCompare from "./VersionCompare";
+import { jutsuCosts, skillCosts } from "../lib/xpCost";
+import {
+  ApiError,
+  makeVersionApi,
+  snapshotJutsuLevels,
+  snapshotSkillRanks,
+  type CharacterSnapshot,
+  type VersionLog,
+  type VersionSummary,
+} from "../lib/characterVersions";
 
 /** A jutsu from GET /api/jutsu (only the fields the creator needs). */
 interface JutsuOption {
@@ -53,28 +74,6 @@ interface JutsuOption {
   name: string;
   element: string;
   type: string;
-}
-
-/**
- * XP cost of each known jutsu, keyed by jutsu id. Per element, the single
- * highest-level jutsu pays the full triangular cost; every other jutsu of
- * that element is half price (ties: only the first pays full).
- */
-function jutsuCosts(levels: Record<number, number>, registry: Map<number, JutsuOption>) {
-  const fullPayer = new Map<string, number>(); // element -> jutsu id paying full
-  for (const [idStr, level] of Object.entries(levels)) {
-    const id = Number(idStr);
-    const element = registry.get(id)?.element ?? "?";
-    const current = fullPayer.get(element);
-    if (current === undefined || level > levels[current]) fullPayer.set(element, id);
-  }
-  const costs: Record<number, number> = {};
-  for (const [idStr, level] of Object.entries(levels)) {
-    const id = Number(idStr);
-    const element = registry.get(id)?.element ?? "?";
-    costs[id] = cumulativeCost(level, fullPayer.get(element) === id ? 1 : 0.5);
-  }
-  return costs;
 }
 
 const MAX_RANK = 60; // sliders cap here; +/- can still nudge by hand beyond via direct input if needed later
@@ -85,6 +84,23 @@ const DEFAULT_XP_BUDGET = 90; // starting XP budget for a fresh character — ad
  * decimal (×2, ×3), fractional ones show up to 2 decimal places with
  * trailing zeros trimmed (×0.5, ×1.5).
  */
+/** Everything the form edits, as one comparable string (unsaved-edit check). */
+function formSignature(f: {
+  name: string;
+  isCivilian: boolean;
+  isNpc: boolean;
+  skillRanks: Record<string, number>;
+  aspects: string[];
+  jutsuLevels: Record<number, number>;
+  physicalBoxes: boolean[];
+  mentalBoxes: boolean[];
+  currentChakra: number | null;
+}): string {
+  const ranks = Object.entries(f.skillRanks).filter(([, r]) => r > 0).sort();
+  const jutsu = Object.entries(f.jutsuLevels).sort();
+  return JSON.stringify([f.name, f.isCivilian, f.isNpc, ranks, f.aspects, jutsu, f.physicalBoxes, f.mentalBoxes, f.currentChakra]);
+}
+
 function formatMultiplier(multiplier: number): string {
   return Number.isInteger(multiplier) ? String(multiplier) : multiplier.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
 }
@@ -116,6 +132,9 @@ export default function CharacterCreator({
 
   const [name, setName] = useState("");
   const [isCivilian, setIsCivilian] = useState(false);
+  // NPC sheets are templates: combat results are never saved back to them,
+  // and the same sheet can be added to one combat many times.
+  const [isNpc, setIsNpc] = useState(false);
   const [xpBudget, setXpBudget] = useState(DEFAULT_XP_BUDGET);
   const [skillRanks, setSkillRanks] = useState<Record<string, number>>({});
   const [aspects, setAspects] = useState<string[]>([]);
@@ -140,6 +159,63 @@ export default function CharacterCreator({
   const [loading, setLoading] = useState(isEditMode);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  // Version history (edit mode only).
+  const [versionLog, setVersionLog] = useState<VersionLog | null>(null);
+  const [viewing, setViewing] = useState<VersionSummary | null>(null); // read-only snapshot in the form
+  const [compareIds, setCompareIds] = useState<[string, string] | null>(null);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [historyNotice, setHistoryNotice] = useState<{ text: string; tone: "warn" | "error" | "ok" } | null>(null);
+  const [versionMessage, setVersionMessage] = useState("");
+  const [reloadKey, setReloadKey] = useState(0); // bump to re-read the live sheet
+  // Jutsu a viewed snapshot knows that the registry no longer has.
+  const [snapshotJutsu, setSnapshotJutsu] = useState<JutsuOption[]>([]);
+  const [loadedSignature, setLoadedSignature] = useState<string | null>(null);
+  const readOnly = viewing !== null;
+
+  const versionApi = useMemo(
+    () => (characterId ? makeVersionApi(apiBaseUrl, characterId) : null),
+    [apiBaseUrl, characterId]
+  );
+
+  /** Fills the form from a sheet (live or snapshot) and remembers it as "saved". */
+  const applySheet = useCallback(
+    (character: CharacterSnapshot["sheet"], levels: Record<number, number>) => {
+      const ranks = snapshotSkillRanks({ format: 1, sheet: character, jutsu: [] });
+      const form = {
+        name: character.name ?? "",
+        isCivilian: Boolean(character.isCivilian),
+        isNpc: Boolean(character.isNpc),
+        skillRanks: ranks,
+        aspects: (character.aspects ?? []).map((a) => a.name),
+        jutsuLevels: levels,
+        physicalBoxes: character.physicalStress?.boxes ?? [],
+        mentalBoxes: character.mentalStress?.boxes ?? [],
+        currentChakra: character.chakra?.currentChakra ?? null,
+      };
+      setName(form.name);
+      setIsCivilian(form.isCivilian);
+      setIsNpc(form.isNpc);
+      setSkillRanks(form.skillRanks);
+      setAspects(form.aspects);
+      setNewAspect("");
+      setPhysicalBoxes(form.physicalBoxes);
+      setMentalBoxes(form.mentalBoxes);
+      setCurrentChakra(form.currentChakra);
+      setJutsuLevels(levels);
+      setLoadedSignature(formSignature(form));
+    },
+    []
+  );
+
+  const refreshLog = useCallback(async () => {
+    if (!versionApi) return;
+    try {
+      setVersionLog(await versionApi.log());
+    } catch (err) {
+      setHistoryNotice({ text: err instanceof Error ? err.message : "Couldn't load history.", tone: "error" });
+    }
+  }, [versionApi]);
+
   // Edit mode: load the existing character on mount (and whenever
   // characterId changes, e.g. navigating from one character's edit page
   // straight to another's without unmounting the component).
@@ -152,28 +228,28 @@ export default function CharacterCreator({
     setLoading(true);
     setLoadError(null);
 
-    fetch(`${apiBaseUrl}/characters/${characterId}`)
-      .then(async (response) => {
+    // The sheet and its known jutsu (own table) load together so the form
+    // and the unsaved-edit signature are filled in one go.
+    Promise.all([
+      fetch(`${apiBaseUrl}/characters/${characterId}`).then(async (response) => {
         if (!response.ok) {
           const body = await response.json().catch(() => null);
           throw new Error(body?.message ?? `Server responded with ${response.status}`);
         }
         return response.json();
-      })
-      .then((character) => {
+      }),
+      fetch(`${apiBaseUrl}/characters/${characterId}/jutsu`)
+        .then((r) => (r.ok ? r.json() : []))
+        .catch(() => []),
+    ])
+      .then(([character, rows]: [CharacterSnapshot["sheet"], { jutsuId: number; level: number }[]]) => {
         if (cancelled) return;
-        setName(character.name ?? "");
-        setIsCivilian(Boolean(character.isCivilian));
-        const ranks: Record<string, number> = {};
-        const skillsObj = character.skills ?? {};
-        for (const key of Object.keys(skillsObj)) {
-          ranks[key] = skillsObj[key]?.rank ?? 0;
-        }
-        setSkillRanks(ranks);
-        setAspects((character.aspects ?? []).map((a: { name: string }) => a.name));
-        setPhysicalBoxes(character.physicalStress?.boxes ?? []);
-        setMentalBoxes(character.mentalStress?.boxes ?? []);
-        setCurrentChakra(character.chakra?.currentChakra ?? null);
+        const levels: Record<number, number> = {};
+        for (const row of rows) levels[row.jutsuId] = row.level;
+        applySheet(character, levels);
+        setLoadedJutsu(levels);
+        setViewing(null);
+        setSnapshotJutsu([]);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -183,22 +259,14 @@ export default function CharacterCreator({
         if (!cancelled) setLoading(false);
       });
 
-    // The character's known jutsu live in their own table.
-    fetch(`${apiBaseUrl}/characters/${characterId}/jutsu`)
-      .then((r) => (r.ok ? r.json() : []))
-      .then((rows: { jutsuId: number; level: number }[]) => {
-        if (cancelled) return;
-        const levels: Record<number, number> = {};
-        for (const row of rows) levels[row.jutsuId] = row.level;
-        setJutsuLevels(levels);
-        setLoadedJutsu(levels);
-      })
-      .catch(() => {});
-
     return () => {
       cancelled = true;
     };
-  }, [characterId, apiBaseUrl]);
+  }, [characterId, apiBaseUrl, reloadKey, applySheet]);
+
+  useEffect(() => {
+    void refreshLog();
+  }, [refreshLog]);
 
   // Registry of every jutsu the player could add.
   useEffect(() => {
@@ -215,8 +283,8 @@ export default function CharacterCreator({
   }, [apiBaseUrl]);
 
   const jutsuById = useMemo(
-    () => new Map(jutsuRegistry.map((j) => [j.id, j] as const)),
-    [jutsuRegistry]
+    () => new Map([...snapshotJutsu, ...jutsuRegistry].map((j) => [j.id, j] as const)),
+    [jutsuRegistry, snapshotJutsu]
   );
   // Civilians can't buy chakra-related abilities (rules: Purchasing Skills).
   const activeJutsuLevels = useMemo(
@@ -224,16 +292,13 @@ export default function CharacterCreator({
     [isCivilian, jutsuLevels]
   );
   const jutsuCostById = useMemo(
-    () => jutsuCosts(activeJutsuLevels, jutsuById),
+    () => jutsuCosts(activeJutsuLevels, (id) => jutsuById.get(id)?.element ?? "?"),
     [activeJutsuLevels, jutsuById]
   );
   const jutsuSpent = Object.values(jutsuCostById).reduce((a, b) => a + b, 0);
 
   const totalSpent = useMemo(() => {
-    return skills.reduce((sum, skill) => {
-      const rank = skillRanks[skill.name] ?? 0;
-      return sum + cumulativeCost(rank, skill.costMultiplier);
-    }, 0);
+    return Object.values(skillCosts(skillRanks, skills)).reduce((a, b) => a + b, 0);
   }, [skillRanks, skills]);
 
   const remaining = xpBudget - totalSpent - jutsuSpent;
@@ -334,7 +399,79 @@ export default function CharacterCreator({
     });
   }
 
+  const isDirty =
+    loadedSignature !== null &&
+    !readOnly &&
+    formSignature({ name, isCivilian, isNpc, skillRanks, aspects, jutsuLevels, physicalBoxes, mentalBoxes, currentChakra }) !==
+      loadedSignature;
+
+  /** Runs a history action, reporting 409s as amber and others as red. */
+  async function historyAction(run: () => Promise<string | void>, discardsEdits = true) {
+    if (discardsEdits && isDirty && !window.confirm("You have unsaved edits on this sheet. Discard them?")) return;
+    setHistoryBusy(true);
+    setHistoryNotice(null);
+    try {
+      const done = await run();
+      if (done) setHistoryNotice({ text: done, tone: "ok" });
+    } catch (err) {
+      const rule = err instanceof ApiError && err.isRule;
+      setHistoryNotice({ text: err instanceof Error ? err.message : "Something went wrong.", tone: rule ? "warn" : "error" });
+    } finally {
+      setHistoryBusy(false);
+    }
+  }
+
+  function viewVersion(versionId: string) {
+    void historyAction(async () => {
+      const { version, snapshot } = await versionApi!.get(versionId);
+      setSnapshotJutsu(
+        snapshot.jutsu.map((j) => ({ id: j.jutsuId, name: j.name, element: j.element, type: j.type }))
+      );
+      applySheet(snapshot.sheet, snapshotJutsuLevels(snapshot));
+      setViewing(version);
+      setExpandedCategories(new Set(SKILL_CATEGORIES.map((c) => c.id)));
+    });
+  }
+
+  function leaveView() {
+    setViewing(null);
+    setReloadKey((k) => k + 1);
+  }
+
+  function restoreVersion(versionId: string) {
+    void historyAction(async () => {
+      const r = await versionApi!.restore(versionId);
+      await refreshLog();
+      setReloadKey((k) => k + 1);
+      return `Restored as version #${r.number}.`;
+    });
+  }
+
+  function branchFrom(versionId: string, branch: string) {
+    void historyAction(async () => {
+      setVersionLog(await versionApi!.createBranch(branch, versionId, true));
+      setReloadKey((k) => k + 1);
+      return `Created branch ${branch} and switched to it.`;
+    });
+  }
+
+  function checkoutBranch(branch: string) {
+    void historyAction(async () => {
+      setVersionLog(await versionApi!.checkout(branch));
+      setReloadKey((k) => k + 1);
+      return `Switched to ${branch}. Combat now uses this branch's sheet.`;
+    });
+  }
+
+  function deleteBranch(branch: string) {
+    if (!window.confirm(`Delete branch ${branch}? Its versions stay in the log.`)) return;
+    void historyAction(async () => {
+      setVersionLog(await versionApi!.deleteBranch(branch));
+    }, false);
+  }
+
   async function handleSubmit() {
+    if (readOnly) return;
     setSubmitError(null);
     setSubmitSuccessId(null);
 
@@ -364,11 +501,11 @@ export default function CharacterCreator({
             : Math.min(currentChakra, maxChakraForRank(skillRanks["Chakra Reserves"] ?? 0)),
       };
       const body = isEditMode
-        ? { name: name.trim(), isCivilian, skills: skillRanks, ...condition }
+        ? { name: name.trim(), isCivilian, isNpc, skills: skillRanks, branch: versionLog?.activeBranch, ...condition }
         : {
             ownerId,
             name: name.trim(),
-            isNpc: false,
+            isNpc,
             isCivilian,
             startingFatePoints: 3,
             skills: skillRanks,
@@ -388,6 +525,17 @@ export default function CharacterCreator({
 
       const saved = await response.json();
       await syncJutsu(saved.id);
+      // Record the save as a version (snapshot of sheet + jutsu) on the
+      // active branch. A brand-new character starts main here.
+      await makeVersionApi(apiBaseUrl, saved.id).commit(
+        versionMessage.trim() || (isEditMode ? null : "Created"),
+        isEditMode ? versionLog?.activeBranch : undefined
+      );
+      setVersionMessage("");
+      setLoadedSignature(
+        formSignature({ name: name.trim(), isCivilian, isNpc, skillRanks, aspects, jutsuLevels, physicalBoxes, mentalBoxes, currentChakra })
+      );
+      void refreshLog();
       setSubmitSuccessId(saved.id);
       if (isEditMode) {
         onSaved?.(saved.id);
@@ -401,7 +549,9 @@ export default function CharacterCreator({
     }
   }
 
-  if (loading || skillsLoading) {
+  // Re-reads after a history action keep the form on screen (loadedSignature
+  // is set once a sheet has been shown) instead of flashing the loader.
+  if ((loading && loadedSignature === null) || skillsLoading) {
     return (
       <div style={styles.page}>
         <p style={styles.loadingText}>
@@ -423,6 +573,50 @@ export default function CharacterCreator({
     <div style={styles.page}>
       <div style={styles.layout}>
         <div style={styles.mainColumn}>
+          {isEditMode && versionLog && (
+            <CharacterHistoryPanel
+              log={versionLog}
+              viewingVersionId={viewing?.id ?? null}
+              busy={historyBusy}
+              onView={viewVersion}
+              onRestore={restoreVersion}
+              onBranch={branchFrom}
+              onCheckout={checkoutBranch}
+              onDeleteBranch={deleteBranch}
+              onCompare={(a, b) => setCompareIds([a, b])}
+            />
+          )}
+          {historyNotice && (
+            <p
+              style={
+                historyNotice.tone === "ok"
+                  ? styles.successText
+                  : historyNotice.tone === "warn"
+                    ? styles.historyWarn
+                    : styles.errorText
+              }
+            >
+              {historyNotice.text}
+            </p>
+          )}
+          {viewing && (
+            <div style={styles.viewBanner}>
+              <span>
+                Viewing <b>#{viewing.number}</b> on {viewing.branchName}
+                {viewing.message ? ` — “${viewing.message}”` : ""} (read-only)
+              </span>
+              <span style={{ display: "flex", gap: "0.4rem" }}>
+                <button style={styles.addButton} disabled={historyBusy} onClick={() => restoreVersion(viewing.id)}>
+                  Restore onto {versionLog?.activeBranch ?? "branch"}
+                </button>
+                <button style={styles.addButton} onClick={leaveView}>
+                  Back to {versionLog?.activeBranch ?? "current"}
+                </button>
+              </span>
+            </div>
+          )}
+
+          <fieldset disabled={readOnly} style={styles.formFieldset}>
           <header style={styles.header}>
             <p style={styles.eyebrow}>
               {isEditMode ? "Character dossier — editing entry" : "Character dossier — new entry"}
@@ -441,6 +635,14 @@ export default function CharacterCreator({
                 onChange={(e) => setIsCivilian(e.target.checked)}
               />
               Civilian (cannot take chakra-related skills)
+            </label>
+            <label style={styles.civilianToggle} title="NPC sheets can be added to one combat many times, and combat results are never saved back to them.">
+              <input
+                type="checkbox"
+                checked={isNpc}
+                onChange={(e) => setIsNpc(e.target.checked)}
+              />
+              NPC (not kept between encounters; can be added more than once)
             </label>
           </header>
 
@@ -698,8 +900,21 @@ export default function CharacterCreator({
               </div>
             )}
           </section>
+          </fieldset>
 
+          {!readOnly && (
           <div style={styles.submitRow}>
+            <input
+              style={styles.versionMessageInput}
+              type="text"
+              placeholder={
+                isEditMode
+                  ? `Version message (optional) — saves to ${versionLog?.activeBranch ?? "main"}`
+                  : "Version message (optional)"
+              }
+              value={versionMessage}
+              onChange={(e) => setVersionMessage(e.target.value)}
+            />
             <button
               style={{
                 ...styles.submitButton,
@@ -720,7 +935,9 @@ export default function CharacterCreator({
             {submitSuccessId && (
               <p style={styles.successText}>Saved. Character id: {submitSuccessId}</p>
             )}
+            {isDirty && <p style={styles.jutsuNoteInline}>Unsaved edits.</p>}
           </div>
+          )}
         </div>
 
         <aside style={styles.ledger}>
@@ -779,6 +996,16 @@ export default function CharacterCreator({
           )}
         </aside>
       </div>
+      {compareIds && characterId && (
+        <VersionCompare
+          apiBaseUrl={apiBaseUrl}
+          characterId={characterId}
+          versionIds={compareIds}
+          skills={skills}
+          registryElement={(id) => jutsuRegistry.find((j) => j.id === id)?.element}
+          onClose={() => setCompareIds(null)}
+        />
+      )}
     </div>
   );
 }
@@ -791,6 +1018,44 @@ export default function CharacterCreator({
 // ---------------------------------------------------------------------------
 
 const styles: Record<string, React.CSSProperties> = {
+  formFieldset: {
+    border: "none",
+    margin: 0,
+    padding: 0,
+    minWidth: 0,
+    display: "flex",
+    flexDirection: "column",
+    gap: "0.75rem",
+  },
+  viewBanner: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "0.75rem",
+    flexWrap: "wrap",
+    background: "#2A261D",
+    border: "1px solid #B08D57",
+    borderRadius: "4px",
+    padding: "0.5rem 0.75rem",
+    fontSize: "13px",
+  },
+  historyWarn: {
+    color: "#D9A441",
+    fontSize: "13px",
+    margin: 0,
+  },
+  versionMessageInput: {
+    width: "100%",
+    boxSizing: "border-box",
+    background: "#1C1C22",
+    color: "#E8E3D3",
+    border: "1px solid #3A3A44",
+    borderRadius: "3px",
+    padding: "0.4rem 0.5rem",
+    fontFamily: "'IBM Plex Sans', sans-serif",
+    fontSize: "13px",
+    marginBottom: "0.5rem",
+  },
   page: {
     fontFamily: "'IBM Plex Sans', -apple-system, sans-serif",
     background: "#15151A",

@@ -40,6 +40,7 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<FatedToDieDbContext>();
     db.Database.Migrate();
     await SkillSeeder.SeedAsync(db);
+    await KnownJutsuSeeder.SeedAsync(db);   // insert-only: never overwrites edited jutsu
 }
 
 app.UseStaticFiles();

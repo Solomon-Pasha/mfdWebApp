@@ -13,13 +13,16 @@
 //   Attack    can attack (atk:Melee/Ranged/Area/Mental), or role:Combat
 //   Maneuver  can only maneuver (genjutsu, ambush, Maneuver jutsu), or role:Maneuver
 //   Sprint    role:Movement, or a Sprint jutsu
-//   Buff      role:Buff, or a jutsu with a Skill Bonus advantage
+//   Buff      role:Buff, a Buff jutsu, a jutsu with cast effects (buffs,
+//             power-up aspect, armor, initiative) or a Skill Bonus advantage
 //   Defence   can be rolled against a combat attack, or role:Defensive
 // ---------------------------------------------------------------------------
 
 import type {
-  AbilityJutsu, AbilityProfile, AbilitySkill, AttackKind, EntityAbilities,
+  AbilityJutsu, AbilityProfile, AbilitySkill, ActiveBuff, AttackKind, CombatEffectsSpec, CombatEntity, CombatSession, CombatZone, EffectFormula, EntityAbilities,
+  MovementDef, RollMod,
 } from "./types";
+import { jutsuMoveCost } from "./movement";
 
 export type AbilityGroup = "attack" | "maneuver" | "sprint" | "buff" | "defence";
 
@@ -46,8 +49,12 @@ function groupsFor(tags: string[], profile: AbilityProfile, jutsu?: AbilityJutsu
   const out = new Set<AbilityGroup>();
   if (profile.canAttack || tags.includes("role:Combat")) out.add("attack");
   if ((profile.canManeuver && !profile.canAttack) || tags.includes("role:Maneuver")) out.add("maneuver");
-  if (tags.includes("role:Movement") || jutsu?.type === "Sprint") out.add("sprint");
-  if (tags.includes("role:Buff") || jutsu?.hasSkillBonus) out.add("buff");
+  const fx = jutsu?.profile.effects;
+  const moves = fx?.castTarget === "move";
+  if (tags.includes("role:Movement") || jutsu?.type === "Sprint" || moves) out.add("sprint");
+  // Cast effects (not push-on-hit / persistent attacks); a pure movement
+  // jutsu sits under Movement only
+  if (tags.includes("role:Buff") || jutsu?.hasSkillBonus || jutsu?.type === "Buff" || (!!fx?.cast && !moves)) out.add("buff");
   if (profile.defendsAgainst.some(isCombatKind) || tags.includes("role:Defensive")) out.add("defence");
   return [...out];
 }
@@ -89,9 +96,42 @@ export function rankOf(skills: AbilitySkill[], name: string): number {
 
 export const ANY_RANGE = 99;
 
+function effectIndex(p: AbilityProfile, effect: number, length: number): number {
+  return Math.min(Math.max(effect - (p.minEffect ?? 1), 0), length - 1);
+}
+
+/** Mirrors AbilityProfile.ClampEffect. */
+export function clampEffect(p: AbilityProfile, effect: number): number {
+  const min = p.minEffect ?? 1;
+  // Static Effect: always the highest (mirrors AbilityProfile.ClampEffect)
+  if (p.adv?.staticEffect) return Math.max(min, p.maxEffect);
+  return Math.min(Math.max(effect, min), Math.max(min, p.maxEffect));
+}
+
+/** Castable Effects, lowest first. */
+export function effectLevels(p: AbilityProfile): number[] {
+  const min = p.minEffect ?? 1;
+  return Array.from({ length: Math.max(1, p.maxEffect - min + 1) }, (_, i) => min + i);
+}
+
 export function rangeAt(p: AbilityProfile, effect: number): number {
   const r = p.rangeByEffect;
-  return r && r.length ? r[Math.min(Math.max(effect, 1), r.length) - 1] : p.range;
+  return r && r.length ? r[effectIndex(p, effect, r.length)] : p.range;
+}
+
+/** Durability of the object the jutsu makes at an Effect — mirrors
+ *  AbilityProfile.DurabilityAt (formula on the caster's level, else the
+ *  per-Effect table, else fixed boxes; never below 1). */
+export function durabilityAt(p: AbilityProfile, effect: number): number {
+  const d = p.durabilityFormula ? evalFormula(p.durabilityFormula, effect, p.rank)
+    : p.durabilityByEffect?.length ? p.durabilityByEffect[effectIndex(p, effect, p.durabilityByEffect.length)]
+    : p.durability ?? 0;
+  return Math.max(1, d);
+}
+
+export function weaponAt(p: AbilityProfile, effect: number): number {
+  const w = p.weaponByEffect;
+  return w && w.length ? w[effectIndex(p, effect, w.length)] : p.weapon;
 }
 
 /** Short label: "self", "melee", "zone", "≤2", "any". */
@@ -118,14 +158,171 @@ export function inRange(range: number, distance: number, isSelf: boolean): boole
   return distance <= Math.max(0, range);
 }
 
-export function cpAt(p: AbilityProfile, effect: number): number {
+export function cpAt(p: AbilityProfile, effect: number, source = false): number {
   const c = p.cpPerEffect;
-  return c.length ? c[Math.min(Math.max(effect, 1), c.length) - 1] : 0;
+  const cp = c.length ? c[effectIndex(p, effect, c.length)] : 0;
+  // Available Elemental Source: −10 strain (mirrors AbilityProfile.CpAt)
+  if (!source || !p.sourceDiscount || cp === 0) return cp;
+  const st = p.strainPerEffect;
+  if (st && st.length) return Math.ceil(Math.max(5, st[effectIndex(p, effect, st.length)] - 10) / 5);
+  return Math.max(1, cp - 2);
+}
+
+/** Roll ± from adv rows (Attack Bonus, Block Bonus …), mirroring
+ *  CombatController.AdvRollMods. Conditional ones only when `condition`. */
+export function advRollMods(mods: RollMod[] | undefined, effect: number, level: number, condition: boolean):
+  { total: number; parts: string[] } {
+  let total = 0;
+  const parts: string[] = [];
+  for (const m of mods ?? []) {
+    if (m.conditional && !condition) continue;
+    const v = Math.abs(evalFormula(m.formula, effect, level)) * (m.negative ? -1 : 1);
+    total += v;
+    parts.push(`${m.label} ${v >= 0 ? "+" : ""}${v}`);
+  }
+  return { total, parts };
 }
 
 /** Aspect Bonus: +1 per 10 levels, starting at 1. */
 export function ab(rank: number): number {
   return 1 + Math.floor(Math.max(0, rank) / 10);
+}
+
+// ── Buffs (rules: Ninjutsu → Skill Bonus / Penalty; Buff Stacking) ─────────
+
+const PHYSICAL: AttackKind[] = ["Melee", "Ranged", "Area"];
+
+/** Skill lists with group tokens — mirrors SkillMatch.Matches (JutsuEffects.cs). */
+export function matchesSkill(skills: string[] | null | undefined, p: AbilityProfile): boolean {
+  if (!skills || skills.length === 0) return true;
+  const kinds = [...p.attackKinds, ...p.defendsAgainst];
+  return skills.some(t => {
+    switch (t) {
+      case "group:any": return true;
+      case "group:melee": return kinds.includes("Melee");
+      case "group:physical-combat": return kinds.some(k => PHYSICAL.includes(k));
+      case "group:physical": return kinds.some(k => PHYSICAL.includes(k)) || p.name === "Athletics" || p.name === "Physique";
+      default: return t.toLowerCase() === p.name.toLowerCase();
+    }
+  });
+}
+
+export const SKILL_GROUPS: { token: string; label: string }[] = [
+  { token: "group:melee", label: "melee skills" },
+  { token: "group:physical-combat", label: "physical combat skills" },
+  { token: "group:physical", label: "physical skills" },
+  { token: "group:any", label: "any roll" },
+];
+
+/** Mirrors SkillMatch.Describe. */
+export function describeSkills(skills: string[] | null | undefined): string {
+  if (!skills || skills.length === 0) return "any roll";
+  return skills.map(t => SKILL_GROUPS.find(g => g.token === t)?.label ?? t).join(", ");
+}
+
+/** Mirrors ActiveBuff.Applies (CombatModels.cs). */
+export function buffApplies(b: ActiveBuff, p: AbilityProfile): boolean {
+  if (b.element) return p.elements.some(e => e.toLowerCase() === b.element!.toLowerCase());
+  return matchesSkill(b.skills, p);
+}
+
+/** Mirrors ActiveBuff.Current: alt value, or the linked armor's rating. */
+export function buffValue(b: ActiveBuff, holder: CombatEntity): number {
+  if (b.linkedArmorId) {
+    const a = (holder.armors ?? []).find(x => x.id === b.linkedArmorId);
+    const v = a ? Math.ceil(a.rating * (b.armorK || 1) - 1e-9) : 0;
+    return b.bonus < 0 ? -v : v;
+  }
+  return b.useAlt && b.altBonus !== null ? b.altBonus : b.bonus;
+}
+
+export function describeBuff(b: ActiveBuff, holder: CombatEntity): string {
+  const v = buffValue(b, holder);
+  return `${b.sourceName} ${v >= 0 ? "+" : ""}${v}${b.useAlt && b.altLabel ? ` (${b.altLabel})` : ""}`;
+}
+
+export function buffTargetText(b: { skills: string[]; element: string | null }): string {
+  return b.element ? `${b.element} rolls` : describeSkills(b.skills);
+}
+
+/** Net buff on a roll of `p`: the strongest buff plus every debuff.
+ *  Mirrors CombatEntity.BuffTotal. */
+export function buffTotal(entity: CombatEntity, p: AbilityProfile): { total: number; parts: string[] } {
+  const applying = entity.buffs.filter(b => buffApplies(b, p)).map(b => ({ b, v: buffValue(b, entity) }));
+  const best = applying.filter(x => x.v > 0).sort((a, b) => b.v - a.v)[0];
+  const parts: string[] = [];
+  let total = 0;
+  if (best) { total += best.v; parts.push(describeBuff(best.b, entity)); }
+  for (const x of applying.filter(x => x.v < 0)) { total += x.v; parts.push(describeBuff(x.b, entity)); }
+  return { total, parts };
+}
+
+/** Mirrors EffectFormula.Eval ("armor" is filled in from the armor at cast). */
+export function evalFormula(f: EffectFormula, effect: number, level: number): number {
+  let v: number;
+  switch (f.kind) {
+    case "level": v = f.k === 0 ? 0 : level / f.k; break;
+    case "ab":    v = f.k * ab(level); break;
+    case "flat":  v = f.k; break;
+    case "armor": v = 0; break;
+    default:      v = f.k * effect;
+  }
+  return f.round === "down" ? Math.floor(v) : Math.ceil(v - 1e-9);
+}
+
+export function describeFormula(f: EffectFormula): string {
+  const k = +f.k.toFixed(2);
+  switch (f.kind) {
+    case "level": return `level/${k}`;
+    case "ab":    return k === 1 ? "AB" : `${k}×AB`;
+    case "flat":  return `${k}`;
+    case "armor": return k === 1 ? "current armor" : `${k}×armor`;
+    default:      return k === 1 ? "Effect" : `${k}×Effect`;
+  }
+}
+
+/** One-line summary of what a cast does, for the skills panel. */
+export function effectsSummary(fx: CombatEffectsSpec): string {
+  const bits: string[] = [];
+  for (const b of fx.buffs)
+    bits.push(`${b.negative ? "−" : "+"}${describeFormula(b.formula)} ${buffTargetText(b)}${b.who === "zone" ? " (zone)" : ""}`);
+  if (fx.powerUp) bits.push(`“${fx.powerUp.aspect || "aspect"}” ${describeFormula(fx.powerUp.tags)} tags`);
+  if (fx.armor) bits.push(`Armor ${describeFormula(fx.armor.rating)}${fx.armor.ablative ? " (ablative)" : ""}`);
+  if (fx.initiative) bits.push(`+${describeFormula(fx.initiative)} initiative`);
+  if (fx.movement) bits.push(`${fx.movement.who === "self" ? "move" : "push target"} ${describeFormula(fx.movement.zones)} zones` +
+    `${fx.movement.straight ? " (straight)" : ""}${fx.movement.ignoreBorder ? `, ignore ${describeFormula(fx.movement.ignoreBorder)} border` : ""}`);
+  if (fx.zone) {
+    const z = fx.zone;
+    const parts: string[] = [];
+    if (z.aspect) parts.push(`“${z.aspect}”`);
+    if (z.border) parts.push(`border ${z.borderMode === "add" ? "+" : "≥"}${describeFormula(z.border)}`);
+    for (const b of z.buffs) parts.push(`${b.negative ? "−" : "+"}${describeFormula(b.formula)} ${buffTargetText(b)}`);
+    if (z.hazardStress) parts.push(`${describeFormula(z.hazardStress)} stress/round`);
+    if (z.hazardAttack) parts.push(`attack/round`);
+    bits.push(`zone: ${parts.join(", ") || "effect"}`);
+  }
+  if (fx.construct) bits.push(fx.construct.kind === "persistent" ? "stays up (free reuse)"
+    : `barrier${fx.construct.trapsTarget ? ", traps" : ""}`);
+  return bits.join(" · ");
+}
+
+/** Zones a movement jutsu reaches from `from` at an Effect (H1) — mirrors
+ *  CombatController.CheckJutsuMove (without the full-zone / trap checks). */
+export function moveReach(zones: CombatZone[], from: CombatZone, p: AbilityProfile, mv: MovementDef, effect: number): CombatZone[] {
+  const n = Math.max(0, evalFormula(mv.zones, effect, p.rank));
+  const ignore = mv.ignoreBorder ? Math.max(0, evalFormula(mv.ignoreBorder, effect, p.rank)) : 0;
+  return zones.filter(z => {
+    if (z.id === from.id) return false;
+    const c = jutsuMoveCost(zones, from, z, n, ignore, mv.straight);
+    return c !== null && c <= n;
+  });
+}
+
+/** How long a cast lasts, mirroring Cast on the server: 1 round per turn
+ *  of Duration, rounded up; past 10 minutes (200 turns), the whole fight. */
+export function buffRounds(durationTurns: number | null): number | null {
+  if (durationTurns === null || durationTurns > 200) return null;
+  return Math.max(1, Math.ceil(durationTurns));
 }
 
 // ── Defence check ───────────────────────────────────────────────────────────
@@ -188,4 +385,50 @@ export function itemKey(item: AbilityItem): string {
 
 export function itemName(item: AbilityItem): string {
   return item.kind === "skill" ? item.skill.name : item.jutsu.name;
+}
+
+// ── Dispel (ruling: a caster may end its own jutsu at any time) ────────────
+
+/** One of a caster's jutsu that is still up somewhere, and what it left. */
+export interface ActiveJutsu {
+  jutsuId: number;
+  name: string;
+  parts: string[];
+}
+
+/**
+ * Everything a unit's jutsu still have on the board, grouped by jutsu —
+ * mirrors what POST .../entities/{id}/dispel/{jutsuId} removes: buffs and
+ * armor on any unit, power-up and zone aspects, initiative bonuses, zone
+ * effects and constructs made by this caster.
+ */
+export function activeJutsuOf(session: CombatSession, casterId: string): ActiveJutsu[] {
+  const byId = new Map<number, ActiveJutsu>();
+  const named = new Set<number>(); // has a real jutsu name, not just aspect text
+  const add = (jutsuId: number | null | undefined, name: string, part: string, isAspect = false) => {
+    if (jutsuId == null) return;
+    const j = byId.get(jutsuId) ?? { jutsuId, name, parts: [] };
+    if (!isAspect && !named.has(jutsuId)) { j.name = name; named.add(jutsuId); }
+    if (!j.parts.includes(part)) j.parts.push(part);
+    byId.set(jutsuId, j);
+  };
+  const nameOf = (id: string) => (id === casterId ? "self" : session.entities[id]?.name ?? "?");
+  for (const fx of session.zoneEffects ?? [])
+    if (fx.casterId === casterId) add(fx.jutsuId, fx.name, `zone: ${fx.zoneLabel}`);
+  for (const c of session.constructs ?? [])
+    if (c.casterId === casterId) add(c.jutsuId, c.name, c.kind === "persistent" ? "up" : "barrier");
+  for (const z of session.zones)
+    for (const a of z.zoneAspects)
+      if (a.sourceCasterId === casterId) add(a.sourceJutsuId, a.text, `“${a.text}” on ${z.label}`, true);
+  for (const u of Object.values(session.entities)) {
+    for (const b of u.buffs)
+      if (b.casterId === casterId && !b.zoneEffectId) add(b.jutsuId, b.sourceName, `buff on ${nameOf(u.id)}`);
+    for (const a of u.armors ?? [])
+      if (a.casterId === casterId) add(a.jutsuId, a.sourceName, `armor on ${nameOf(u.id)}`);
+    for (const a of u.temporaryAspects)
+      if (a.sourceCasterId === casterId) add(a.sourceJutsuId, a.text, `“${a.text}” on ${nameOf(u.id)}`, true);
+    for (const b of u.initiativeBonuses ?? [])
+      if (b.casterId === casterId) add(b.jutsuId, b.sourceName, `initiative on ${nameOf(u.id)}`);
+  }
+  return [...byId.values()];
 }

@@ -181,7 +181,7 @@ public sealed class Character
     public required string Id { get; init; }
     public required string OwnerId { get; set; } // which player account controls this sheet
     public required string Name { get; set; }
-    public bool IsNpc { get; init; }
+    public bool IsNpc { get; set; }  // NPC: combat results are never written back; may repeat in one combat
     public bool IsCivilian { get; set; } // civilians cannot buy chakra-related abilities
 
     /// <summary>Skills keyed by skill name for O(1) lookup.</summary>

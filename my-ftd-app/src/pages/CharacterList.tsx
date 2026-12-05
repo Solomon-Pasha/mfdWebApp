@@ -4,6 +4,8 @@
 // linking to its edit screen, plus a button to create a new character.
 // No per-player filtering yet — shows every character in the database, per
 // the explicit "temporary, add ownership restriction later" scope.
+// A sheet checked out on a branch other than main (version history) shows
+// the branch name, since that branch is what combat uses.
 // ---------------------------------------------------------------------------
 
 import { useEffect, useState } from "react";
@@ -15,6 +17,7 @@ interface CharacterSummary {
   name: string;
   isNpc: boolean;
   updatedAt: string;
+  activeBranch?: string;
 }
 
 interface CharacterListProps {
@@ -84,6 +87,7 @@ export default function CharacterList({ apiBaseUrl = "/api" }: CharacterListProp
                   <span style={styles.rowMeta}>
                     {c.isNpc ? "NPC" : "PC"} · updated{" "}
                     {new Date(c.updatedAt).toLocaleDateString()}
+                    {c.activeBranch && c.activeBranch !== "main" && ` · branch ${c.activeBranch}`}
                   </span>
                 </Link>
               </li>

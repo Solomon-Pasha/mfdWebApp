@@ -30,6 +30,14 @@ public sealed class CharacterEntity
     public required DateTimeOffset CreatedAt { get; set; }
     public required DateTimeOffset UpdatedAt { get; set; }
 
+    /// <summary>
+    /// The branch this live row is the head of (version history, see
+    /// CharacterVersionEntities.cs). Not part of DataJson / the Character
+    /// model, so code that rebuilds the entity with CharacterMapper.ToEntity
+    /// must carry it over.
+    /// </summary>
+    public string ActiveBranch { get; set; } = "main";
+
     // Navigation properties — EF Core populates these when the query
     // uses .Include().
     public List<CharacterSkillEntity> CharacterSkills { get; set; } = new();
