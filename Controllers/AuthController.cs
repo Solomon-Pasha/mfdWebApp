@@ -6,7 +6,20 @@
 //   POST /api/auth/login     — log in, set session cookie
 //   POST /api/auth/logout    — revoke session, clear cookie
 //   GET  /api/auth/me        — return current user (requires session)
+//
+// Passwords arrive already hashed: the browser sends `passwordHash`, a
+// PBKDF2-SHA256 of the password salted with the username (ClientPasswordHash
+// below mirrors my-ftd-app/src/lib/passwordHash.ts), so the plaintext never
+// crosses the network. We BCrypt that value again before storing it.
+//
+// Accounts created before this are PasswordScheme.Legacy (BCrypt of the
+// plaintext). Logging into one returns 409 "legacy-password"; the client
+// resends once with `legacyPassword`, we verify it against the old hash,
+// check it matches `passwordHash`, and re-store the account as ClientHashV1.
 // ---------------------------------------------------------------------------
+
+using System.Security.Cryptography;
+using System.Text;
 
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -47,10 +60,9 @@ public sealed class AuthController : ControllerBase
     {
         if (string.IsNullOrWhiteSpace(request.Username))
             return BadRequest(new { message = "Username is required." });
-        if (string.IsNullOrWhiteSpace(request.Password))
-            return BadRequest(new { message = "Password is required." });
-        if (request.Password.Length < 8)
-            return BadRequest(new { message = "Password must be at least 8 characters." });
+        // The 8-character minimum is checked in the browser: we only see the hash.
+        if (!IsClientHash(request.PasswordHash))
+            return BadRequest(new { message = "Password hash is missing or malformed." });
         if (request.Username.Length > 50)
             return BadRequest(new { message = "Username must be 50 characters or fewer." });
 
@@ -68,7 +80,8 @@ public sealed class AuthController : ControllerBase
         {
             Id = Guid.NewGuid().ToString("N"),
             Username = normalizedUsername,
-            PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password, BcryptWorkFactor),
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.PasswordHash, BcryptWorkFactor),
+            PasswordScheme = PasswordSchemes.ClientHashV1,
             IsAdmin = isFirstUser,
             IsDisabled = false,
             CreatedAt = DateTimeOffset.UtcNow,
@@ -96,8 +109,7 @@ public sealed class AuthController : ControllerBase
         [FromBody] LoginRequest request,
         CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(request.Username) ||
-            string.IsNullOrWhiteSpace(request.Password))
+        if (string.IsNullOrWhiteSpace(request.Username) || !IsClientHash(request.PasswordHash))
             return Unauthorized(new { message = "Invalid credentials." });
 
         var normalizedUsername = request.Username.Trim().ToLowerInvariant();
@@ -105,13 +117,32 @@ public sealed class AuthController : ControllerBase
         var user = await _db.Users
             .FirstOrDefaultAsync(u => u.Username == normalizedUsername, ct);
 
-        // Verify password even on null user to avoid timing attacks that
-        // reveal whether a username exists.
-        var passwordValid = user is not null &&
-            BCrypt.Net.BCrypt.Verify(request.Password, user.PasswordHash);
+        if (user is not null && user.PasswordScheme == PasswordSchemes.Legacy)
+        {
+            // Stored hash is of the plaintext: we need it once to upgrade.
+            if (request.LegacyPassword is null)
+                return Conflict(new
+                {
+                    reason = "legacy-password",
+                    message = "This account predates client-side hashing; resend once with the password to upgrade it.",
+                });
+            if (!BCrypt.Net.BCrypt.Verify(request.LegacyPassword, user.PasswordHash) ||
+                !CryptographicOperations.FixedTimeEquals(
+                    Encoding.ASCII.GetBytes(ClientPasswordHash(normalizedUsername, request.LegacyPassword)),
+                    Encoding.ASCII.GetBytes(request.PasswordHash)))
+                return Unauthorized(new { message = "Invalid credentials." });
 
-        if (!passwordValid)
-            return Unauthorized(new { message = "Invalid credentials." });
+            user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.PasswordHash, BcryptWorkFactor);
+            user.PasswordScheme = PasswordSchemes.ClientHashV1;
+        }
+        else
+        {
+            // Verify against a dummy hash when the user doesn't exist, so the
+            // response time doesn't reveal whether a username is taken.
+            var passwordValid = BCrypt.Net.BCrypt.Verify(request.PasswordHash, user?.PasswordHash ?? DummyHash);
+            if (user is null || !passwordValid)
+                return Unauthorized(new { message = "Invalid credentials." });
+        }
 
         if (user!.IsDisabled)
             return StatusCode(403, new { message = "This account has been disabled." });
@@ -169,6 +200,23 @@ public sealed class AuthController : ControllerBase
     // Helpers
     // ------------------------------------------------------------------
 
+    private static readonly string DummyHash = BCrypt.Net.BCrypt.HashPassword("dummy-password", BcryptWorkFactor);
+
+    /// <summary>64 lowercase hex chars, the shape lib/passwordHash.ts sends.</summary>
+    private static bool IsClientHash(string? s) =>
+        s is { Length: 64 } && s.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    // Must match my-ftd-app/src/lib/passwordHash.ts exactly (salt prefix,
+    // iterations, length): only used to check a legacy upgrade.
+    private const string ClientSaltPrefix = "mfd-fated-to-die:v1:";
+    private const int ClientIterations = 100_000;
+
+    internal static string ClientPasswordHash(string normalizedUsername, string password) =>
+        Convert.ToHexStringLower(Rfc2898DeriveBytes.Pbkdf2(
+            Encoding.UTF8.GetBytes(password),
+            Encoding.UTF8.GetBytes(ClientSaltPrefix + normalizedUsername),
+            ClientIterations, HashAlgorithmName.SHA256, 32));
+
     private static (SessionEntity session, string token) CreateSession(string userId)
     {
         var token = Guid.NewGuid().ToString("N");
@@ -191,13 +239,18 @@ public sealed class AuthController : ControllerBase
 public sealed record SignupRequest
 {
     public required string Username { get; init; }
-    public required string Password { get; init; }
+    /// <summary>Client-side PBKDF2 of the password (64 hex chars) — never the plaintext.</summary>
+    public required string PasswordHash { get; init; }
 }
 
 public sealed record LoginRequest
 {
     public required string Username { get; init; }
-    public required string Password { get; init; }
+    /// <summary>Client-side PBKDF2 of the password (64 hex chars) — never the plaintext.</summary>
+    public required string PasswordHash { get; init; }
+    /// <summary>Plaintext, sent only on the one upgrade login of a Legacy account
+    /// after the server answers 409 "legacy-password".</summary>
+    public string? LegacyPassword { get; init; }
 }
 
 /// <summary>

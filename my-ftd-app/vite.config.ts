@@ -7,21 +7,16 @@
 // reaches the C# server without CORS issues or hardcoding a backend URL
 // into the frontend code.
 //
-// IMPORTANT: target below uses placeholder ports. Find your actual ports
-// in your ASP.NET project's Properties/launchSettings.json (under
-// "applicationUrl") or from the URLs printed when you run `dotnet run` —
-// they look like:
-//   Now listening on: https://localhost:7123
-//   Now listening on: http://localhost:5123
-// Update `target` to match. HTTPS is used below since that's ASP.NET
-// Core's default; if your backend is HTTP-only, switch the target and
-// drop `secure: false`.
+// The backend redirects plain HTTP to HTTPS (Program.cs), so the proxy must
+// target its HTTPS port — https://localhost:7123 from the default "https"
+// profile in Properties/launchSettings.json. Proxying to the HTTP port
+// would hand the browser a redirect to another origin and break /api.
 // ---------------------------------------------------------------------------
 
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-const BACKEND_URL = "http://localhost:5211"; // <-- replace with your actual port from launchSettings.json
+const BACKEND_URL = "https://localhost:7123";
 
 export default defineConfig({
   plugins: [react()],

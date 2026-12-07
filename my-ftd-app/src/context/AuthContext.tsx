@@ -4,9 +4,16 @@
 // calls GET /api/auth/me to restore session state from the httpOnly cookie
 // (the browser sends it automatically — we never read it from JS). All
 // child components access the current user via useAuth().
+//
+// Passwords never leave the browser in plaintext: login and signup send
+// clientPasswordHash() (lib/passwordHash.ts). The one exception is a single
+// upgrade login for accounts created before that change — the server answers
+// 409 "legacy-password", and we resend once with the plaintext so it can
+// verify the old hash and re-store the account under the new scheme.
 // ---------------------------------------------------------------------------
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { clientPasswordHash } from "../lib/passwordHash";
 
 export interface AuthUser {
   id: string;
@@ -42,12 +49,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   async function login(username: string, password: string) {
-    const r = await fetch(`${API}/login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify({ username, password }),
-    });
+    const passwordHash = await clientPasswordHash(username, password);
+    const post = (body: object) =>
+      fetch(`${API}/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify(body),
+      });
+
+    let r = await post({ username, passwordHash });
+    if (r.status === 409) {
+      const body = await r.clone().json().catch(() => null);
+      // Pre-hashing account: one plaintext login so the server can upgrade it.
+      if (body?.reason === "legacy-password") r = await post({ username, passwordHash, legacyPassword: password });
+    }
     if (!r.ok) {
       const body = await r.json().catch(() => null);
       throw new Error(body?.message ?? `Login failed (${r.status})`);
@@ -56,11 +72,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   async function signup(username: string, password: string) {
+    // The server only ever sees the hash, so it can't check the length.
+    if (password.length < 8) throw new Error("Password must be at least 8 characters.");
+    const passwordHash = await clientPasswordHash(username, password);
     const r = await fetch(`${API}/signup`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "include",
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, passwordHash }),
     });
     if (!r.ok) {
       const body = await r.json().catch(() => null);

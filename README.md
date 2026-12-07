@@ -40,5 +40,22 @@ bun install
 bun dev
 ```
 
-The frontend proxies `/api/*` to `http://localhost:5211` via Vite config.
+The frontend proxies `/api/*` to `https://localhost:7123` via Vite config.
+
+### HTTPS
+The backend redirects all plain-HTTP requests to HTTPS, and outside
+Development sends HSTS. `dotnet run` uses the `https` launch profile
+(`https://localhost:7123`, plus `http://localhost:5211`, which only
+redirects). It serves the ASP.NET Core development certificate; to have
+browsers trust it when you open the backend directly:
+```bash
+dotnet dev-certs https --trust
+```
+(The Vite proxy accepts the dev certificate either way.)
+
+For production, serve the backend over HTTPS: set `ASPNETCORE_URLS` /
+`ASPNETCORE_HTTPS_PORTS` with a real certificate, or put it behind a reverse
+proxy that terminates TLS and sends `X-Forwarded-Proto` (loopback proxies are
+trusted by default). The session cookie is `Secure` outside Development, so
+logins there only work over HTTPS.
 The first account created is automatically made admin.

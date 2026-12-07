@@ -1,8 +1,19 @@
 // ---------------------------------------------------------------------------
 // Program.cs
+// Startup: JSON options, SQLite, auth filters, combat store, migrations +
+// seeding, then the HTTP pipeline.
+//
+// HTTPS: every plain-HTTP request is redirected to HTTPS, and outside
+// Development the browser is told via HSTS to never use HTTP for this host
+// again. Passwords are hashed in the browser (lib/passwordHash.ts), but a
+// captured hash can still be replayed to log in here, so TLS is what
+// actually protects logins and the session cookie. Behind a reverse proxy
+// that terminates TLS, X-Forwarded-Proto tells us the original request was
+// HTTPS so we don't redirect forever (trusts loopback proxies by default).
 // ---------------------------------------------------------------------------
 
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 using FatedToDie.Data;
 using FatedToDie.Middleware;
@@ -29,11 +40,16 @@ builder.Services.AddScoped<RequireAuthFilter>();
 builder.Services.AddScoped<RequireAdminFilter>();
 builder.Services.AddSingleton<FatedToDie.Combat.CombatSessionStore>();
 
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto);
+builder.Services.AddHsts(options =>
+{
+    options.MaxAge = TimeSpan.FromDays(365);
+    options.IncludeSubDomains = true;
+});
+
 
 var app = builder.Build();
-
-
-
 
 using (var scope = app.Services.CreateScope())
 {
@@ -42,6 +58,13 @@ using (var scope = app.Services.CreateScope())
     await SkillSeeder.SeedAsync(db);
     await KnownJutsuSeeder.SeedAsync(db);   // insert-only: never overwrites edited jutsu
 }
+
+app.UseForwardedHeaders();
+// HSTS is skipped in Development: browsers would remember it for localhost
+// and force HTTPS onto every other local project too.
+if (!app.Environment.IsDevelopment())
+    app.UseHsts();
+app.UseHttpsRedirection();
 
 app.UseStaticFiles();
 app.UseRouting();

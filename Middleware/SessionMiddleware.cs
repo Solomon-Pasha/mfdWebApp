@@ -69,7 +69,10 @@ public sealed class SessionMiddleware
         context.Response.Cookies.Append(CookieName, token, new CookieOptions
         {
             HttpOnly = true,
-            Secure = false,   // set to true once you add HTTPS in production
+            // HTTPS-only outside Development. In dev the browser talks to
+            // Vite on http://localhost:5173, and not every browser keeps
+            // Secure cookies over plain-HTTP localhost.
+            Secure = !context.RequestServices.GetRequiredService<IWebHostEnvironment>().IsDevelopment(),
             SameSite = SameSiteMode.Strict,
             Expires = expiresAt,
         });
