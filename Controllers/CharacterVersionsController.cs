@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // CharacterVersionsController.cs
 // Git-style version history with branches for character sheets (data model
-// in Data/CharacterVersionEntities.cs).
+// in Data/Entities/CharacterVersionEntities.cs).
 //
 //   GET    /api/characters/{id}/versions                 — log: branches, active branch, versions (no snapshots)
 //   GET    /api/characters/{id}/versions/{vid}           — one version incl. its snapshot (read-only view / compare)
@@ -393,6 +393,7 @@ public sealed partial class CharacterVersionsController : ControllerBase
             TotalXp = sheet.TotalXp,
             FatePoints = sheet.FatePoints,
             Aspects = sheet.Aspects,
+            Stunts = sheet.Stunts is { Count: > 0 } ? sheet.Stunts : null, // older snapshots have none
             PhysicalStress = sheet.PhysicalStress,
             MentalStress = sheet.MentalStress,
             PhysicalConsequences = sheet.PhysicalConsequences,
@@ -495,8 +496,9 @@ public sealed partial class CharacterVersionsController : ControllerBase
     private static partial Regex BranchNameRegex();
 }
 
-/// <summary>What a version stores: the full sheet and the known jutsu
-/// (with name/element so XP can be compared even if a jutsu is deleted).</summary>
+/// <summary>What a version stores: the full sheet (incl. its stunts, each
+/// with name + XP cost) and the known jutsu (with name/element so XP can be
+/// compared even if a jutsu is deleted).</summary>
 public sealed class CharacterSnapshot
 {
     public int Format { get; init; } = 1;

@@ -202,7 +202,7 @@ public sealed class AuthController : ControllerBase
 
     private static readonly string DummyHash = BCrypt.Net.BCrypt.HashPassword("dummy-password", BcryptWorkFactor);
 
-    /// <summary>64 lowercase hex chars, the shape lib/passwordHash.ts sends.</summary>
+    /// <summary>64 lowercase hex chars, the shape features/auth/passwordHash.ts sends.</summary>
     private static bool IsClientHash(string? s) =>
         s is { Length: 64 } && s.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
 

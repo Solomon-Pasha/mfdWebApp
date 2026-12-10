@@ -5,12 +5,17 @@
 //   GET  /api/skills/{id}   — single skill by id
 //   POST /api/skills        — create a new custom skill
 //   PUT  /api/skills/{id}   — update an existing skill
+//   DELETE /api/skills/{id} — delete a custom skill
+// Custom skills can carry requirements (PrerequisitesJson, the stunt
+// requirements shape — e.g. Vampiric Dew needs the Wakahisa bloodline);
+// they're checked by Data/PrerequisiteValidator and only warn on sheets.
 // ---------------------------------------------------------------------------
 
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using FatedToDie.Data;
 using FatedToDie.Middleware;
+using FatedToDie.Models;
 
 namespace FatedToDie.Controllers;
 
@@ -25,6 +30,10 @@ public sealed class SkillsController : ControllerBase
     {
         _db = db;
     }
+
+    private IActionResult PrereqProblem(PrerequisiteError e) => e.Status == 409
+        ? Conflict(new { reason = e.Reason, message = e.Message })
+        : BadRequest(new { message = e.Message });
 
     /// <summary>
     /// GET /api/skills
@@ -81,6 +90,9 @@ public sealed class SkillsController : ControllerBase
         if (nameExists)
             return Conflict(new { message = $"A skill named '{request.Name.Trim()}' already exists." });
 
+        var (pre, preError) = await PrerequisiteValidator.NormaliseAsync(_db, request.Prerequisites, null, cancellationToken);
+        if (preError is { } pe) return PrereqProblem(pe);
+
         var skill = new SkillEntity
         {
             Name = request.Name.Trim(),
@@ -91,6 +103,7 @@ public sealed class SkillsController : ControllerBase
             IsCanonical = false,
             CreatorId = request.CreatorId?.Trim(),
             TagsJson = request.TagsJson ?? "[]",
+            PrerequisitesJson = PrerequisiteValidator.Serialize(pre!),
         };
 
         _db.Skills.Add(skill);
@@ -147,6 +160,12 @@ public sealed class SkillsController : ControllerBase
         skill.RequiresSpecialization = request.RequiresSpecialization;
         skill.Description = request.Description?.Trim() ?? string.Empty;
         skill.TagsJson = request.TagsJson ?? "[]";
+        if (request.Prerequisites is not null)
+        {
+            var (pre, preError) = await PrerequisiteValidator.NormaliseAsync(_db, request.Prerequisites, null, cancellationToken);
+            if (preError is { } pe) return PrereqProblem(pe);
+            skill.PrerequisitesJson = PrerequisiteValidator.Serialize(pre!);
+        }
 
         await _db.SaveChangesAsync(cancellationToken);
 
@@ -199,6 +218,8 @@ public sealed record CreateSkillRequest
     public string? Description { get; init; }
     public string? CreatorId { get; init; }
     public string? TagsJson { get; init; }
+    /// <summary>Requirements (stunt requirements shape); null = none / unchanged.</summary>
+    public StuntPrerequisites? Prerequisites { get; init; }
 }
 
 public sealed record UpdateSkillRequest
@@ -209,4 +230,6 @@ public sealed record UpdateSkillRequest
     public bool RequiresSpecialization { get; init; }
     public string? Description { get; init; }
     public string? TagsJson { get; init; }
+    /// <summary>Requirements (stunt requirements shape); null = none / unchanged.</summary>
+    public StuntPrerequisites? Prerequisites { get; init; }
 }

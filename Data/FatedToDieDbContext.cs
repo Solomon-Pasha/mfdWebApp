@@ -23,6 +23,8 @@ public sealed class FatedToDieDbContext : DbContext
     public DbSet<CharacterJutsuEntity> CharacterJutsu => Set<CharacterJutsuEntity>();
     public DbSet<CharacterAccessEntity> CharacterAccess => Set<CharacterAccessEntity>();
     public DbSet<JutsuAccessEntity> JutsuAccess => Set<JutsuAccessEntity>();
+    public DbSet<StuntEntity> Stunts => Set<StuntEntity>();
+    public DbSet<StuntAccessEntity> StuntAccess => Set<StuntAccessEntity>();
     public DbSet<TechHackingProjectEntity> TechHackingProjects => Set<TechHackingProjectEntity>();
     public DbSet<TechHackingDayEntity> TechHackingDays => Set<TechHackingDayEntity>();
     public DbSet<UserEntity> Users => Set<UserEntity>();
@@ -156,6 +158,36 @@ public sealed class FatedToDieDbContext : DbContext
 
             entity.HasIndex(j => j.Element);
             entity.HasIndex(j => j.IsCanonical);
+        });
+
+        // ----------------------------------------------------------------
+        // Stunts (+ access). Bloodlines are stunts tagged stunt:Bloodline.
+        // ----------------------------------------------------------------
+        modelBuilder.Entity<StuntEntity>(entity =>
+        {
+            entity.HasKey(s => s.Id);
+            entity.Property(s => s.Id).ValueGeneratedOnAdd();
+            entity.Property(s => s.Name).HasMaxLength(200).IsRequired();
+            entity.Property(s => s.Category).HasMaxLength(50).IsRequired();
+            entity.Property(s => s.PrerequisitesJson).IsRequired();
+            entity.Property(s => s.EffectJson).IsRequired();
+            entity.Property(s => s.TagsJson).IsRequired();
+            entity.Property(s => s.CreatorId).HasMaxLength(64);
+
+            entity.HasMany(s => s.Access)
+                  .WithOne(a => a.Stunt)
+                  .HasForeignKey(a => a.StuntId)
+                  .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasIndex(s => s.Name).IsUnique();
+            entity.HasIndex(s => s.IsCanonical);
+        });
+
+        modelBuilder.Entity<StuntAccessEntity>(entity =>
+        {
+            entity.HasKey(a => new { a.StuntId, a.PlayerId });
+            entity.Property(a => a.PlayerId).HasMaxLength(64);
+            entity.HasIndex(a => a.PlayerId);
         });
 
         // ----------------------------------------------------------------

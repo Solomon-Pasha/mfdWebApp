@@ -4,7 +4,7 @@
 // → Jutsu Design System → Advantages & Disadvantages; examples from
 // .claude/docs/known-jutsu.md).
 //
-// The jutsu creator offers preset rows with fixed costs (lib/jutsuCalc.ts →
+// The jutsu creator offers preset rows with fixed costs (features/jutsu/lib/jutsuCalc.ts →
 // ADV_PRESETS). A row is recognised by its `preset` key, read without any
 // trailing tier ("skill-bonus-20" → skill-bonus, "multi-tag-3" → multi-tag),
 // or, for sheets written before presets existed (and the seeded known

@@ -5,6 +5,32 @@ This simulator implements the Marked for Death TTRPG system, designed by Eagleja
 Marked for Death available at:
 https://forums.sufficientvelocity.com/threads/marked-for-death-a-rational-naruto-quest.24481/
 
+## Examples
+
+**Character dossiers** — the main tabs (Characters, Skills, Jutsu, Stunts, Combat) and the saved characters.
+
+![Character list](docs/images/character-list.webp)
+
+**Character creator** — aspects, condition, self-checking Skill Pyramid.
+
+![Character creator](docs/images/character-creator.webp)
+
+**Skill registry** — Skills categorised and the ability to add new ones.
+
+![Skill registry](docs/images/skill-registry.png)
+
+**Combat setup** — Custom map designs and sizes.
+
+![Combat setup](docs/images/combat-setup.png)
+
+**Combat board** — Board with selectable movement paths and the ability to quickly simulate combat
+
+![Combat board](docs/images/combat-board.webp)
+
+**End-of-fight summary** — Summary of combat with the ability to create automated combat logs
+
+![Combat summary](docs/images/combat-summary.png)
+
 ## Stack
 - **Backend**: ASP.NET Core (.NET 10), SQLite via EF Core 10.0.15 (bundled native SQLite ≥ 3.50.2 via `SQLitePCLRaw.bundle_e_sqlite3` 2.1.14, patched for CVE-2025-6965), BCrypt.Net-Next
 - **Frontend**: React 18, TypeScript, Vite, Pixi.js, Bun

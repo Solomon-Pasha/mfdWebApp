@@ -81,6 +81,10 @@ using System.Text.Json;
 using FatedToDie.Combat;
 using FatedToDie.Data;
 using FatedToDie.Middleware;
+using StuntEffect = FatedToDie.Models.StuntEffect;
+using StuntBonusCalc = FatedToDie.Models.StuntBonusCalc;
+using StuntSheetFacts = FatedToDie.Models.StuntSheetFacts;
+using StuntRules = FatedToDie.Models.StuntRules;
 
 namespace FatedToDie.Controllers;
 
@@ -593,17 +597,20 @@ public sealed class CombatController : ControllerBase
     /// -3/0/+3); -3 per quick step already taken this round.
     /// </summary>
     [HttpPost("{id}/entities/{entityId}/sprint")]
-    public IActionResult Sprint(string id, string entityId)
+    public async Task<IActionResult> Sprint(string id, string entityId, CancellationToken ct)
     {
         var s = _store.Get(id);
         if (s is null) return NotFound();
         if (!s.Entities.TryGetValue(entityId, out var e))
             return NotFound(new { message = $"No entity '{entityId}'." });
+        // Passive stunt bonuses to Athletics (Iron Nerve…) add to the roll
+        var athletics = (await LoadAbilities(e, ct)).Find(new AbilityRef { Kind = "skill", Name = "Athletics" });
         if (Spend(s, e, ActionKind.Standard) is { } refusal) return refusal;
 
         var dice = Enumerable.Range(0, 4).Select(_ => (Random.Shared.Next(3) - 1) * 3).ToArray();
         // Buffs and debuffs on Athletics (jutsu) add to the Sprint roll
         var roll = new RollBreakdown().Base("Athletics", e.AthleticsTiebreak).Dice(dice)
+            .Add(athletics?.StuntLabel ?? "Stunts", athletics?.StuntBonus ?? 0)
             .AddRange(e.BuffTerms(new AbilityProfile { Kind = "skill", Name = "Athletics" }))
             .Add("Quick steps", -3 * e.QuickSteps);
         var modifier = roll.ModifierTotal;
@@ -707,11 +714,24 @@ public sealed class CombatController : ControllerBase
             .Include(cj => cj.Jutsu)
             .ToListAsync(ct);
 
+        // For sheets whose Effect range uses another skill's AB, stunt
+        // bonuses and stunt-action jutsu levels
+        int RankOf(string name) =>
+            skillRows.FirstOrDefault(cs => string.Equals(cs.Skill.Name, name, StringComparison.OrdinalIgnoreCase))?.Rank ?? 0;
+
+        var stunts = await ActiveStunts(e.CharacterId, RankOf, jutsuRows, ct);
+
         var skills = skillRows
             .OrderByDescending(cs => cs.Rank).ThenBy(cs => cs.Skill.Name)
             .Select(cs =>
             {
                 var tags = CombatProfiles.ParseStrings(cs.Skill.TagsJson);
+                var bonus = StuntBonusCalc.For(cs.Skill.Name, stunts, RankOf);
+                var profile = CombatProfiles.ForSkill(cs.Skill.Name, cs.Rank, tags) with
+                {
+                    StuntBonus = bonus.Sum(b => b.Value),
+                    StuntLabel = bonus.Count == 0 ? null : string.Join(", ", bonus.Select(b => b.Stunt).Distinct()),
+                };
                 return new AbilitySkill
                 {
                     Name           = cs.Skill.Name,
@@ -719,27 +739,25 @@ public sealed class CombatController : ControllerBase
                     Specialization = cs.Specialization,
                     Category       = cs.Skill.Category,
                     Tags           = tags,
-                    Profile        = CombatProfiles.ForSkill(cs.Skill.Name, cs.Rank, tags),
+                    Profile        = profile,
                 };
             })
             .ToList();
-
-        // For sheets whose Effect range uses another skill's AB
-        int RankOf(string name) =>
-            skillRows.FirstOrDefault(cs => string.Equals(cs.Skill.Name, name, StringComparison.OrdinalIgnoreCase))?.Rank ?? 0;
 
         var jutsu = jutsuRows
             .OrderBy(cj => cj.Jutsu.Name)
             .Select(cj =>
             {
-                var profile = CombatProfiles.ForJutsu(cj.Jutsu, cj.Level, RankOf);
+                // Stunt actions (src:StuntAction) roll at their skill's rank
+                int level = CombatProfiles.LevelSkillOf(cj.Jutsu) is { } ls ? RankOf(ls) : cj.Level;
+                var profile = CombatProfiles.ForJutsu(cj.Jutsu, level, RankOf);
                 return new AbilityJutsu
                 {
                     JutsuId       = cj.JutsuId,
                     Name          = cj.Jutsu.Name,
                     Type          = cj.Jutsu.Type,
                     Element       = cj.Jutsu.Element,
-                    Level         = cj.Level,
+                    Level         = level,
                     Tags          = CombatProfiles.ParseStrings(cj.Jutsu.TagsJson),
                     ChakraCost    = profile.CpPerEffect.Length > 0 ? profile.CpAt(profile.MinEffect) : null,
                     HasSkillBonus = cj.Jutsu.FeaturesJson?.Contains("Skill Bonus", StringComparison.OrdinalIgnoreCase) ?? false,
@@ -750,6 +768,50 @@ public sealed class CombatController : ControllerBase
             .ToList();
 
         return new AbilitySet(skills, jutsu);
+    }
+
+    /// <summary>
+    /// The character's stunts (from the sheet's DataJson) whose checkable
+    /// requirements are met, with their parsed effects — the source of
+    /// passive stunt bonuses (rules: Stunts; formula in Models/Stunts.cs).
+    /// </summary>
+    private async Task<List<(string Name, StuntEffect Effect)>> ActiveStunts(string characterId,
+        Func<string, int> rankOf, List<CharacterJutsuEntity> jutsuRows, CancellationToken ct)
+    {
+        var data = await _db.Characters.AsNoTracking().Where(c => c.Id == characterId)
+            .Select(c => c.DataJson).FirstOrDefaultAsync(ct);
+        var ids = SheetStuntIds(data);
+        if (ids.Count == 0) return new();
+        var rows = await _db.Stunts.AsNoTracking().Where(st => ids.Contains(st.Id)).ToListAsync(ct);
+        var facts = new StuntSheetFacts
+        {
+            RankOf = rankOf,
+            Jutsu = jutsuRows.Select(cj => (cj.JutsuId, cj.Jutsu.Element.ToString(), cj.Level)).ToList(),
+            StuntIds = ids.ToHashSet(),
+        };
+        return rows
+            .Where(st => StuntBonusCalc.RequirementsMet(StuntRules.ParsePrerequisites(st.PrerequisitesJson), facts))
+            .Select(st => (st.Name, StuntRules.ParseEffect(st.EffectJson)))
+            .Where(x => x.Item2.Bonuses is { Count: > 0 })
+            .ToList();
+    }
+
+    /// <summary>Stunt ids on a sheet (DataJson "Stunts": [{ "StuntId": n }]).</summary>
+    private static List<int> SheetStuntIds(string? dataJson)
+    {
+        if (string.IsNullOrWhiteSpace(dataJson)) return new();
+        try
+        {
+            using var doc = JsonDocument.Parse(dataJson);
+            foreach (var p in doc.RootElement.EnumerateObject())
+                if (string.Equals(p.Name, "Stunts", StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.Array)
+                    return p.Value.EnumerateArray()
+                        .Select(x => x.EnumerateObject().FirstOrDefault(q => string.Equals(q.Name, "StuntId", StringComparison.OrdinalIgnoreCase)))
+                        .Where(q => q.Value.ValueKind == JsonValueKind.Number)
+                        .Select(q => q.Value.GetInt32()).ToList();
+        }
+        catch (JsonException) { }
+        return new();
     }
 
     // ── Attacks and maneuvers ────────────────────────────────────────────────
@@ -914,6 +976,7 @@ public sealed class CombatController : ControllerBase
         // Rolls, itemised for the log (RollBreakdown)
         var aDice = RollFudge();
         var aRoll = new RollBreakdown().Base(ability.Name, ability.Rank).Dice(aDice)
+            .Add(ability.StuntLabel ?? "Stunts", ability.StuntBonus)
             .AddRange(attacker.BuffTerms(ability)).AddRange(aAdv.Terms)
             .Add("Invokes", aInvokeBonus, attackerInvokes.Count)
             .Add("Consequences", aConseq?.Value ?? 0, aConseq?.AbK)
@@ -931,6 +994,7 @@ public sealed class CombatController : ControllerBase
         {
             dDice = RollFudge();
             dRoll = new RollBreakdown().Base(defence.Name, defence.Rank).Dice(dDice)
+                .Add(defence.StuntLabel ?? "Stunts", defence.StuntBonus)
                 .AddRange(target.BuffTerms(defence)).AddRange(dAdv.Terms)
                 .Add("Full Defense", target.IsFullDefense ? CombatProfiles.Ab(defence.Rank) : 0, 1)
                 .Add("Invokes", dInvokeBonus, defenderInvokes.Count)
@@ -1248,6 +1312,7 @@ public sealed class CombatController : ControllerBase
         aBuff.Parts.AddRange(aAdv.Parts);
         var aDice = RollFudge();
         var aRoll = new RollBreakdown().Base(ability.Name, ability.Rank).Dice(aDice)
+            .Add(ability.StuntLabel ?? "Stunts", ability.StuntBonus)
             .AddRange(attacker.BuffTerms(ability)).AddRange(aAdv.Terms)
             .Add("Invokes", attackerInvokes.Sum(i => i.Bonus), attackerInvokes.Count)
             .Add("Consequences", aConseq?.Value ?? 0, aConseq?.AbK)
@@ -1291,6 +1356,7 @@ public sealed class CombatController : ControllerBase
                 dBuff.Parts.AddRange(dAdv.Parts);
                 ConsequencePenalty(t, tr.Consequences, defence.Rank, out var dConseq); // ids checked above
                 dRoll = new RollBreakdown().Base(defence.Name, defence.Rank).Dice(dDice)
+                    .Add(defence.StuntLabel ?? "Stunts", defence.StuntBonus)
                     .AddRange(t.BuffTerms(defence)).AddRange(dAdv.Terms)
                     .Add("Full Defense", t.IsFullDefense ? CombatProfiles.Ab(defence.Rank) : 0, 1)
                     .Add("Consequences", dConseq?.Value ?? 0, dConseq?.AbK)
@@ -1569,13 +1635,16 @@ public sealed class CombatController : ControllerBase
                     if (fx.HazardAttack is int atk)
                     {
                         int rank = 0;
+                        AbilityProfile? hd = null;
                         if (fx.HazardDefence is { } skill)
                         {
                             var set = await LoadAbilities(e, ct);
-                            rank = set.Find(new AbilityRef { Kind = "skill", Name = skill })?.Rank ?? 0;
+                            hd = set.Find(new AbilityRef { Kind = "skill", Name = skill });
+                            rank = hd?.Rank ?? 0;
                         }
                         var aRoll = new RollBreakdown().Base(fx.Name, atk).Dice(RollFudge());
-                        var dRoll = new RollBreakdown().Base(fx.HazardDefence ?? "TN", rank).Dice(RollFudge());
+                        var dRoll = new RollBreakdown().Base(fx.HazardDefence ?? "TN", rank).Dice(RollFudge())
+                            .Add(hd?.StuntLabel ?? "Stunts", hd?.StuntBonus ?? 0);
                         int a = aRoll.Total, d = dRoll.Total;
                         var rolls = $" ({fx.Name}: {aRoll.Format()}; {e.Name}: {dRoll.Format()})";
                         if (a >= d)
@@ -2686,7 +2755,7 @@ public sealed class CombatController : ControllerBase
                 sb.AppendLine($"== Round {entry.Round} ==");
                 lastRound = entry.Round;
             }
-            sb.AppendLine($"[{entry.At:HH:mm:ss}] {entry.Text}");
+            sb.AppendLine(entry.Text);
         }
 
         sb.AppendLine();
@@ -3407,7 +3476,7 @@ public sealed record GrantTagRequest
     public int Count { get; init; } = 1;
 }
 
-// ── End-of-fight summary shapes (mirrored in combat/types.ts) ─────────────────
+// ── End-of-fight summary shapes (mirrored in features/combat/lib/types.ts) ─────────────────
 
 public sealed record CombatSummarySkill(string Name, int Rank);
 

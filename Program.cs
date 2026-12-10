@@ -5,7 +5,7 @@
 //
 // HTTPS: every plain-HTTP request is redirected to HTTPS, and outside
 // Development the browser is told via HSTS to never use HTTP for this host
-// again. Passwords are hashed in the browser (lib/passwordHash.ts), but a
+// again. Passwords are hashed in the browser (features/auth/passwordHash.ts), but a
 // captured hash can still be replayed to log in here, so TLS is what
 // actually protects logins and the session cookie. Behind a reverse proxy
 // that terminates TLS, X-Forwarded-Proto tells us the original request was
@@ -57,6 +57,7 @@ using (var scope = app.Services.CreateScope())
     db.Database.Migrate();
     await SkillSeeder.SeedAsync(db);
     await KnownJutsuSeeder.SeedAsync(db);   // insert-only: never overwrites edited jutsu
+    await KnownStuntSeeder.SeedAsync(db);   // insert-only; after jutsu so prerequisites can link them
 }
 
 app.UseForwardedHeaders();

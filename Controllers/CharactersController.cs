@@ -107,6 +107,8 @@ public sealed class CharactersController : ControllerBase
         ApplySkillsAndDerivedFields(character, request.Skills, request.IsCivilian);
         ApplyCondition(character, request.PhysicalStressBoxes, request.MentalStressBoxes, request.CurrentChakra);
         ApplyAspects(character, request.Aspects);
+        var stuntError = await ApplyStunts(character, request.Stunts, cancellationToken);
+        if (stuntError is not null) return stuntError;
 
         var entity = CharacterMapper.ToEntity(character);
         var skillRows = CharacterMapper.BuildSkillRows(character.Id, character.Skills, skillNameToId).ToList();
@@ -175,6 +177,8 @@ public sealed class CharactersController : ControllerBase
         ApplySkillsAndDerivedFields(character, request.Skills, request.IsCivilian);
         ApplyCondition(character, request.PhysicalStressBoxes, request.MentalStressBoxes, request.CurrentChakra);
         ApplyAspects(character, request.Aspects);
+        var stuntError = await ApplyStunts(character, request.Stunts, cancellationToken);
+        if (stuntError is not null) return stuntError;
 
         // Replace skill rows: remove all existing, insert new set.
         _db.CharacterSkills.RemoveRange(entity.CharacterSkills);
@@ -298,6 +302,48 @@ public sealed class CharactersController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// Replaces the sheet's stunts (bloodlines included — they're stunts
+    /// tagged stunt:Bloodline). Name and XP cost are copied from the registry
+    /// so the sheet and its version snapshots stay readable if the stunt is
+    /// later edited or deleted; a stunt already on the sheet that is no
+    /// longer in the registry keeps its stored entry. Unmet prerequisites
+    /// are NOT refused: like the Skill Pyramid, the creator only warns.
+    /// A stunt appears once unless it's tagged stunt:Repeatable.
+    /// Null leaves the stunts alone.
+    /// </summary>
+    private async Task<IActionResult?> ApplyStunts(Character character, List<CharacterStuntInput>? input, CancellationToken ct)
+    {
+        if (input is null) return null;
+        var ids = input.Select(s => s.StuntId).Distinct().ToList();
+        var registry = await _db.Stunts.AsNoTracking()
+            .Where(s => ids.Contains(s.Id))
+            .ToDictionaryAsync(s => s.Id, ct);
+        var previous = (character.Stunts ?? new()).GroupBy(s => s.StuntId).ToDictionary(g => g.Key, g => g.First());
+
+        var result = new List<CharacterStunt>();
+        foreach (var item in input)
+        {
+            var note = string.IsNullOrWhiteSpace(item.Note) ? null : item.Note.Trim();
+            if (registry.TryGetValue(item.StuntId, out var stunt))
+            {
+                var repeatable = StuntRules.ParseTags(stunt.TagsJson).Contains(StuntTags.Repeatable);
+                if (!repeatable && result.Any(r => r.StuntId == stunt.Id)) continue;
+                result.Add(new CharacterStunt { StuntId = stunt.Id, Name = stunt.Name, XpCost = stunt.XpCost, Note = note });
+            }
+            else if (previous.TryGetValue(item.StuntId, out var kept))
+            {
+                result.Add(kept with { Note = note });
+            }
+            else
+            {
+                return BadRequest(new { message = $"No stunt found with id {item.StuntId}." });
+            }
+        }
+        character.Stunts = result.Count > 0 ? result : null; // null keeps old version hashes stable
+        return null;
+    }
+
     private static void CopyMarks(StressTrack track, List<bool>? marks)
     {
         if (marks is null) return;
@@ -343,6 +389,9 @@ public sealed record CreateCharacterRequest
 
     /// <summary>The sheet's own aspects, by name (null = unchanged).</summary>
     public List<string>? Aspects { get; init; }
+
+    /// <summary>Stunts (and bloodlines) on the sheet, in order (null = unchanged).</summary>
+    public List<CharacterStuntInput>? Stunts { get; init; }
 }
 
 public sealed record UpdateCharacterRequest
@@ -363,4 +412,15 @@ public sealed record UpdateCharacterRequest
 
     /// <summary>The sheet's own aspects, by name (null = unchanged).</summary>
     public List<string>? Aspects { get; init; }
+
+    /// <summary>Stunts (and bloodlines) on the sheet, in order (null = unchanged).</summary>
+    public List<CharacterStuntInput>? Stunts { get; init; }
+}
+
+/// <summary>A stunt the editor puts on a sheet; name / cost come from the registry.</summary>
+public sealed record CharacterStuntInput
+{
+    public int StuntId { get; init; }
+    /// <summary>Which choice the stunt was bought for, e.g. "Fire" or "Taijutsu primary".</summary>
+    public string? Note { get; init; }
 }

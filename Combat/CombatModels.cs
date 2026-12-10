@@ -617,7 +617,6 @@ public sealed record CombatLogEntry
 {
     public int Round { get; init; }
     public required string Text { get; init; }
-    public DateTimeOffset At { get; init; }
 }
 
 /// <summary>One Sprint roll: Athletics + 4dF (faces -3/0/+3) + modifier,
@@ -936,7 +935,7 @@ public sealed class CombatSession
     public List<CombatLogEntry> Log { get; set; } = new();
 
     public void AddLog(string text) =>
-        Log.Add(new CombatLogEntry { Round = Round, Text = text, At = DateTimeOffset.UtcNow });
+        Log.Add(new CombatLogEntry { Round = Round, Text = text });
 
     /// <summary>Entity whose turn it is, or null outside an active round.</summary>
     public string? CurrentEntityId =>

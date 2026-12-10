@@ -264,6 +264,10 @@ namespace mfdWeb.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("PrerequisitesJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("StrainPerLevelJson")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -345,6 +349,10 @@ namespace mfdWeb.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("PrerequisitesJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
                     b.Property<bool>("RequiresSpecialization")
                         .HasColumnType("INTEGER");
 
@@ -360,6 +368,85 @@ namespace mfdWeb.Migrations
                         .IsUnique();
 
                     b.ToTable("Skills");
+                });
+
+            modelBuilder.Entity("FatedToDie.Data.StuntAccessEntity", b =>
+                {
+                    b.Property<int>("StuntId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("PlayerId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset>("GrantedAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("StuntId", "PlayerId");
+
+                    b.HasIndex("PlayerId");
+
+                    b.ToTable("StuntAccess");
+                });
+
+            modelBuilder.Entity("FatedToDie.Data.StuntEntity", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatorId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Description")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("EffectJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("EffectText")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("IsCanonical")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Notes")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PrerequisitesJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TagsJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("XpCost")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IsCanonical");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("Stunts");
                 });
 
             modelBuilder.Entity("FatedToDie.Data.TechHackingDayEntity", b =>
@@ -645,6 +732,17 @@ namespace mfdWeb.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("FatedToDie.Data.StuntAccessEntity", b =>
+                {
+                    b.HasOne("FatedToDie.Data.StuntEntity", "Stunt")
+                        .WithMany("Access")
+                        .HasForeignKey("StuntId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Stunt");
+                });
+
             modelBuilder.Entity("FatedToDie.Data.TechHackingDayEntity", b =>
                 {
                     b.HasOne("FatedToDie.Data.TechHackingProjectEntity", "Project")
@@ -681,6 +779,11 @@ namespace mfdWeb.Migrations
                     b.Navigation("Access");
 
                     b.Navigation("CharacterJutsu");
+                });
+
+            modelBuilder.Entity("FatedToDie.Data.StuntEntity", b =>
+                {
+                    b.Navigation("Access");
                 });
 
             modelBuilder.Entity("FatedToDie.Data.TechHackingProjectEntity", b =>

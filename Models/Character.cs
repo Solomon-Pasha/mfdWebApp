@@ -192,6 +192,18 @@ public sealed class Character
 
     public List<Aspect> Aspects { get; init; } = new(); // this character's own Aspects (high concept, trouble, etc.)
 
+    /// <summary>
+    /// Stunts bought (rules: Stunts). Kept in the sheet JSON rather than a
+    /// join table so version snapshots, restore and checkout carry them with
+    /// no extra sync; each entry copies the stunt's name and XP cost so old
+    /// versions stay readable if the registry changes.
+    /// </summary>
+    /// Null (not empty) when there are none: snapshots skip nulls, so sheets
+    /// without stunts hash the same as versions saved before stunts existed
+    /// and don't produce spurious "changed" versions.
+    public List<CharacterStunt>? Stunts { get; set; }
+
+
     public required StressTrack PhysicalStress { get; init; }
     public required StressTrack MentalStress { get; init; }
     public required ConsequenceSlots PhysicalConsequences { get; init; }

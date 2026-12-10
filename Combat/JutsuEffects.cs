@@ -2,7 +2,7 @@
 // JutsuEffects.cs
 // What a jutsu does to units when it is cast on them (as opposed to rolling
 // an attack): the "combat effects" block of a jutsu's FeaturesJson, written
-// by the jutsu creator (lib/jutsuCalc.ts → JutsuCombatEffects).
+// by the jutsu creator (features/jutsu/lib/jutsuCalc.ts → JutsuCombatEffects).
 //
 //   buffs       bonuses / penalties to skills or an element
 //               (rules: Ninjutsu → Skill Bonus / Skill Penalty; Buff Stacking)
@@ -27,7 +27,7 @@
 // covers "+3×Effect", "+level/3", "+AB" and "equal to the current armor".
 //
 // Skill lists accept skill names and these groups (mirrored in the
-// frontend's combat/abilities.ts → matchesSkill):
+// frontend's features/combat/lib/abilities.ts → matchesSkill):
 //   group:melee            abilities that attack or defend in Melee
 //   group:physical-combat  abilities that attack or defend Melee/Ranged/Area
 //   group:physical         physical combat + Athletics + Physique

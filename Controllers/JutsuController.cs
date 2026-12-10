@@ -9,12 +9,16 @@
 //   GET    /api/jutsu/{id}/access              — list players with access
 //   POST   /api/jutsu/{id}/access              — grant access
 //   DELETE /api/jutsu/{id}/access/{playerId}   — revoke access
+// Jutsu can carry requirements (PrerequisitesJson, the stunt requirements
+// shape): stunt actions such as Kamui's Space Stretch are jutsu requiring
+// their stunt. Checked by Data/PrerequisiteValidator; they only warn.
 // ---------------------------------------------------------------------------
 
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using FatedToDie.Data;
 using FatedToDie.Middleware;
+using FatedToDie.Models;
 
 namespace FatedToDie.Controllers;
 
@@ -29,6 +33,10 @@ public sealed class JutsuController : ControllerBase
     {
         _db = db;
     }
+
+    private IActionResult PrereqProblem(PrerequisiteError e) => e.Status == 409
+        ? Conflict(new { reason = e.Reason, message = e.Message })
+        : BadRequest(new { message = e.Message });
 
     [HttpGet]
     public async Task<IActionResult> GetAll([FromQuery] JutsuElement? element, [FromQuery] JutsuType? type, CancellationToken ct)
@@ -60,6 +68,9 @@ public sealed class JutsuController : ControllerBase
         if (request.BasedOnJutsuId.HasValue && !await _db.Jutsu.AnyAsync(j => j.Id == request.BasedOnJutsuId.Value, ct))
             return BadRequest(new { message = $"Base jutsu id {request.BasedOnJutsuId} does not exist." });
 
+        var (pre, preError) = await PrerequisiteValidator.NormaliseAsync(_db, request.Prerequisites, null, ct);
+        if (preError is { } pe) return PrereqProblem(pe);
+
         var jutsu = new JutsuEntity
         {
             Name = request.Name.Trim(),
@@ -70,6 +81,7 @@ public sealed class JutsuController : ControllerBase
             CpPerLevelJson = request.CpPerLevelJson ?? "[]",
             FeaturesJson = request.FeaturesJson,
             TagsJson = request.TagsJson ?? "[]",
+            PrerequisitesJson = PrerequisiteValidator.Serialize(pre!),
             IsResearched = false,
             IsCanonical = false,
             CreatorId = request.CreatorId?.Trim(),
@@ -119,6 +131,12 @@ public sealed class JutsuController : ControllerBase
         jutsu.CpPerLevelJson = request.CpPerLevelJson ?? "[]";
         jutsu.FeaturesJson = request.FeaturesJson;
         jutsu.TagsJson = request.TagsJson ?? "[]";
+        if (request.Prerequisites is not null)
+        {
+            var (pre, preError) = await PrerequisiteValidator.NormaliseAsync(_db, request.Prerequisites, null, ct);
+            if (preError is { } pe) return PrereqProblem(pe);
+            jutsu.PrerequisitesJson = PrerequisiteValidator.Serialize(pre!);
+        }
 
         await _db.SaveChangesAsync(ct);
         return Ok(jutsu);
@@ -203,6 +221,8 @@ public sealed record CreateJutsuRequest
     public int? BasedOnJutsuId { get; init; }
     public string? CreatorId { get; init; }
     public string? TagsJson { get; init; }
+    /// <summary>Requirements (stunt requirements shape); null = none / unchanged.</summary>
+    public StuntPrerequisites? Prerequisites { get; init; }
 }
 
 public sealed record UpdateJutsuRequest
@@ -215,4 +235,6 @@ public sealed record UpdateJutsuRequest
     public string? CpPerLevelJson { get; init; }
     public string? FeaturesJson { get; init; }
     public string? TagsJson { get; init; }
+    /// <summary>Requirements (stunt requirements shape); null = none / unchanged.</summary>
+    public StuntPrerequisites? Prerequisites { get; init; }
 }

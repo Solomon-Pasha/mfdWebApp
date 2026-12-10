@@ -4,7 +4,7 @@
 // jutsu, its spec sheet): how far it reaches, what kind of attack it makes,
 // what it can defend against, and its weapon rating.
 //
-// Tag vocabulary (mirrors frontend lib/tags.ts):
+// Tag vocabulary (mirrors frontend shared/tags.ts):
 //   atk:<Kind>    this ability attacks with <Kind>, which decides what the
 //                 target may roll against it
 //   def:<Kind>    this ability can be rolled to defend against <Kind>
@@ -102,6 +102,12 @@ public sealed record AbilityProfile
 
     /// <summary>Action spent to use it.</summary>
     public ActionKind Action { get; init; } = ActionKind.Standard;
+
+    /// <summary>Passive stunt bonus to rolls of this skill (StuntBonusCalc in
+    /// Models/Stunts.cs); added as its own roll line, AB unchanged.</summary>
+    public int StuntBonus { get; init; }
+    /// <summary>Log label for it, e.g. "Chūnin Combat Training".</summary>
+    public string? StuntLabel { get; init; }
 
     // ---- Jutsu only --------------------------------------------------------
 
@@ -316,6 +322,11 @@ public static class CombatProfiles
     }
 
     // ── Jutsu ───────────────────────────────────────────────────────────────
+
+    /// <summary>Skill a stunt-action jutsu's level follows (features.levelSkill),
+    /// or null for an ordinary jutsu with its own level.</summary>
+    public static string? LevelSkillOf(JutsuEntity j) =>
+        ParseFeatures(j.FeaturesJson)?.LevelSkill is { Length: > 0 } s ? s.Trim() : null;
 
     /// <param name="rankOf">The caster's rank in a skill, for sheets whose
     /// Effect range uses another skill's AB (e.g. Medical Ninjutsu).</param>
@@ -593,7 +604,7 @@ public static class CombatProfiles
         public EffectFormula? Formula { get; set; }
     }
 
-    /// <summary>effectSpec in FeaturesJson (lib/jutsuCalc.ts → EffectSpec).</summary>
+    /// <summary>effectSpec in FeaturesJson (features/jutsu/lib/jutsuCalc.ts → EffectSpec).</summary>
     public sealed class EffectSpecJson
     {
         public string? RangeType { get; set; }
@@ -608,6 +619,9 @@ public static class CombatProfiles
 
     private sealed class Features
     {
+        /// <summary>Stunt-action jutsu: the skill whose rank is the jutsu's
+        /// level (Kamui's actions use Resolve, Vampiric Dew's its own skill).</summary>
+        public string? LevelSkill { get; set; }
         public List<FeatureRow>? Rows { get; set; }
         public EffectSpecJson? EffectSpec { get; set; }
     }
