@@ -34,7 +34,6 @@ public sealed class AdminController : ControllerBase
     {
         var users = await _db.Users
             .AsNoTracking()
-            .OrderBy(u => u.CreatedAt)
             .Select(u => new AdminUserResponse
             {
                 Id = u.Id,
@@ -45,7 +44,7 @@ public sealed class AdminController : ControllerBase
             })
             .ToListAsync(ct);
 
-        return Ok(users);
+        return Ok(users.OrderBy(u => u.CreatedAt)); // SQLite can't sort by DateTimeOffset
     }
 
     /// <summary>

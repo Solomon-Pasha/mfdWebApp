@@ -16,6 +16,8 @@
 import { useRef, useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { MAX_ENTITIES_PER_ZONE, type CharacterSummary } from "../lib/types";
+import { useApi } from "../../../shared/useApi";
+import { api } from "../../../shared/api";
 
 const MIN = 1;
 const MAX = 8;
@@ -228,27 +230,8 @@ export default function CombatSetupPage() {
   const [warning, setWarning]   = useState<string | null>(null);
 
   // Saved characters to choose from
-  const [characters, setCharacters] = useState<CharacterSummary[]>([]);
-  const [charsLoading, setCharsLoading] = useState(true);
-  const [charsError, setCharsError] = useState<string | null>(null);
+  const { data: characters, loading: charsLoading, error: charsError } = useApi<CharacterSummary[]>("/api/characters", []);
   const [pickId, setPickId] = useState("");
-
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/characters", { credentials: "include" })
-      .then(async r => {
-        if (!r.ok) throw new Error(`Couldn't load characters (${r.status})`);
-        return r.json() as Promise<CharacterSummary[]>;
-      })
-      .then(data => { if (!cancelled) { setCharacters(data); setCharsLoading(false); } })
-      .catch(err => {
-        if (!cancelled) {
-          setCharsError(err instanceof Error ? err.message : "Couldn't load characters.");
-          setCharsLoading(false);
-        }
-      });
-    return () => { cancelled = true; };
-  }, []);
 
   // Auto-dismiss warnings
   useEffect(() => {
@@ -361,53 +344,28 @@ export default function CombatSetupPage() {
     setCreating(true);
     try {
       // 1. Create the combat session
-      const sessionRes = await fetch("/api/combat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ name: name.trim() || "Combat", isCanonical }),
+      const session = await api("/api/combat", {
+        body: { name: name.trim() || "Combat", isCanonical },
+        fallback: "Failed to create the session.",
       });
-      if (!sessionRes.ok) throw new Error(`Failed to create session (${sessionRes.status})`);
-      const session = await sessionRes.json();
 
       // 2. Add all zones, remembering each zone's server id by grid position
       const zoneIdByCell = new Map<string, string>();
       for (const z of defaultZones(cols, rows)) {
-        const zoneRes = await fetch(`/api/combat/${session.id}/zones`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          credentials: "include",
-          body: JSON.stringify({
-            label: z.label,
-            x: z.col,
-            y: z.row,
-            borderNorth: 0,
-            borderSouth: 0,
-            borderEast: 0,
-            borderWest: 0,
-          }),
+        const created = await api(`/api/combat/${session.id}/zones`, {
+          body: { label: z.label, x: z.col, y: z.row, borderNorth: 0, borderSouth: 0, borderEast: 0, borderWest: 0 },
+          fallback: "Failed to create a zone.",
         });
-        if (!zoneRes.ok) throw new Error(`Failed to create zone (${zoneRes.status})`);
-        const created = await zoneRes.json();
         zoneIdByCell.set(`${z.col},${z.row}`, created.id);
       }
 
       // 3. Add each character from its sheet (initiative, stress, chakra,
       //    aspects are read server-side), in the zone it was placed in
       for (const p of players) {
-        const entityRes = await fetch(`/api/combat/${session.id}/entities/from-character`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          credentials: "include",
-          body: JSON.stringify({
-            characterId: p.characterId,
-            zoneId: zoneIdByCell.get(`${p.col},${p.row}`),
-          }),
+        await api(`/api/combat/${session.id}/entities/from-character`, {
+          body: { characterId: p.characterId, zoneId: zoneIdByCell.get(`${p.col},${p.row}`) },
+          fallback: `Failed to add ${names.get(p.id)}.`,
         });
-        if (!entityRes.ok) {
-          const body = await entityRes.json().catch(() => null);
-          throw new Error(body?.message ?? `Failed to add ${names.get(p.id)} (${entityRes.status})`);
-        }
       }
 
       // 4. Navigate to the board

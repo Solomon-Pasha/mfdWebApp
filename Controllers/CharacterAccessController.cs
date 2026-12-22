@@ -9,11 +9,14 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using FatedToDie.Data;
+using FatedToDie.Middleware;
 
 namespace FatedToDie.Controllers;
 
 [ApiController]
 [Route("api/characters/{characterId}/access")]
+[ServiceFilter(typeof(RequireAuthFilter))]
+[ServiceFilter(typeof(CharacterAccessFilter), Order = 1)] // after the login check
 public sealed class CharacterAccessController : ControllerBase
 {
     private readonly FatedToDieDbContext _db;
@@ -37,18 +40,17 @@ public sealed class CharacterAccessController : ControllerBase
         var access = await _db.CharacterAccess
             .AsNoTracking()
             .Where(a => a.CharacterId == characterId)
-            .OrderBy(a => a.GrantedAt)
             .Select(a => new { a.PlayerId, a.GrantedAt })
             .ToListAsync(ct);
 
-        return Ok(access);
+        return Ok(access.OrderBy(a => a.GrantedAt)); // SQLite can't sort by DateTimeOffset
     }
 
     /// <summary>
     /// POST /api/characters/{characterId}/access
     /// Grants a player access to this character sheet.
     /// </summary>
-    [HttpPost]
+    [HttpPost, OwnerOnly]
     public async Task<IActionResult> Grant(
         string characterId,
         [FromBody] AccessGrantRequest request,
@@ -79,7 +81,7 @@ public sealed class CharacterAccessController : ControllerBase
     /// Revokes a player's access to this character sheet.
     /// The original OwnerId cannot have their access revoked.
     /// </summary>
-    [HttpDelete("{playerId}")]
+    [HttpDelete("{playerId}"), OwnerOnly]
     public async Task<IActionResult> Revoke(
         string characterId,
         string playerId,

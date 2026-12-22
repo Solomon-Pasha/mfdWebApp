@@ -2,8 +2,7 @@
 // CharacterCreator.tsx
 //
 // A character-builder UI for Fated to Die. Each skill (and jutsu) gets a
-// slider, +/- stepper buttons and a number box for typing the level
-// (0…120, MAX_RANK); an always-visible ledger panel tracks total XP
+// −, a number box for typing the level and + (0…120, MAX_RANK); an always-visible ledger panel tracks total XP
 // spent and flags (without blocking) two things: spending beyond a
 // configured XP budget, and Skill Pyramid violations. On submit, POSTs to
 // the ASP.NET backend's POST /api/characters endpoint.
@@ -11,7 +10,8 @@
 // Jutsu: a "Jutsu" section lets the player add any jutsu from the registry
 // and level it like a skill (rules: Skills → Purchasing Skills). Jutsu cost
 // triangular XP, except that every jutsu below the strongest one in its
-// element costs half; when several share the top level only one pays full.
+// element costs half; when several share the top level only one pays full
+// (non-elemental jutsu always cost full).
 // Jutsu levels also count toward the Skill Pyramid. They are stored in the
 // CharacterJutsu table, so on save we diff against what was loaded and
 // POST / PUT / DELETE /api/characters/{id}/jutsu (after the character
@@ -67,6 +67,7 @@ import {
   SKILL_CATEGORIES,
   aspectBonusForRank,
   cumulativeCost,
+  formatMultiplier,
   checkSkillPyramid,
   maxChakraForRank,
   stressBoxCountForRank,
@@ -103,6 +104,12 @@ import {
   type VersionLog,
   type VersionSummary,
 } from "../lib/characterVersions";
+import BonusTag from "../../../shared/bonus/BonusTag";
+import SheetImportPanel, { type SheetImportResult } from "./SheetImportPanel";
+import { createCustomSkill, parseMultiplier } from "../../skills/lib/createSkill";
+import { parseTags } from "../../../shared/tags";
+import { api, errorText } from "../../../shared/api";
+import { useApi } from "../../../shared/useApi";
 
 /** A jutsu from GET /api/jutsu (only the fields the creator needs). */
 interface JutsuOption {
@@ -120,18 +127,18 @@ interface JutsuMeta {
   /** Stunt action (stunt:Action): no XP, level follows levelSkill. */
   isAction: boolean;
   levelSkill: string | null;
+  tags: string[];
   prerequisites: StuntPrerequisites;
 }
 
 function jutsuMetaOf(j: JutsuOption): JutsuMeta {
-  let tags: string[] = [];
+  const tags = parseTags(j.tagsJson);
   let levelSkill: string | null = null;
-  try { tags = JSON.parse(j.tagsJson ?? "[]"); } catch { /* none */ }
   try { levelSkill = j.featuresJson ? JSON.parse(j.featuresJson)?.levelSkill ?? null : null; } catch { /* none */ }
-  return { isAction: tags.includes(STUNT_TAG.action), levelSkill, prerequisites: parsePrerequisites(j.prerequisitesJson) };
+  return { isAction: tags.includes(STUNT_TAG.action), levelSkill, tags, prerequisites: parsePrerequisites(j.prerequisitesJson) };
 }
 
-const MAX_RANK = MAX_SKILL_LEVEL; // 120 — sliders, steppers and the number box (shared with the jutsu creator)
+const MAX_RANK = MAX_SKILL_LEVEL; // 120 — steppers and the number box (shared with the jutsu creator)
 const DEFAULT_XP_BUDGET = 90; // starting XP budget for a fresh character — adjust to your campaign's norm
 
 /**
@@ -158,10 +165,6 @@ function formSignature(f: {
   return JSON.stringify([f.name, f.isCivilian, f.isNpc, ranks, f.aspects, jutsu, f.physicalBoxes, f.mentalBoxes, f.currentChakra, stunts]);
 }
 
-function formatMultiplier(multiplier: number): string {
-  return Number.isInteger(multiplier) ? String(multiplier) : multiplier.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
-}
-
 interface CharacterCreatorProps {
   ownerId: string;
   apiBaseUrl?: string; // defaults to same-origin /api
@@ -185,7 +188,8 @@ export default function CharacterCreator({
 }: CharacterCreatorProps) {
   const isEditMode = characterId !== undefined;
 
-  const { skills, byCategory: skillsByCategory, loading: skillsLoading } = useSkills(apiBaseUrl);
+  const [skillsKey, setSkillsKey] = useState(0); // bump after creating a skill here
+  const { skills, byCategory: skillsByCategory, loading: skillsLoading } = useSkills(apiBaseUrl, skillsKey);
 
   const [name, setName] = useState("");
   const [isCivilian, setIsCivilian] = useState(false);
@@ -199,7 +203,8 @@ export default function CharacterCreator({
   const [physicalBoxes, setPhysicalBoxes] = useState<boolean[]>([]);
   const [mentalBoxes, setMentalBoxes] = useState<boolean[]>([]);
   const [currentChakra, setCurrentChakra] = useState<number | null>(null); // null = full
-  const [jutsuRegistry, setJutsuRegistry] = useState<JutsuOption[]>([]);
+  // Registry of every jutsu the player could add.
+  const { data: jutsuRegistry, setData: setJutsuRegistry } = useApi<JutsuOption[]>(`${apiBaseUrl}/jutsu`, []);
   // Known jutsu: id -> level. `loadedJutsu` is what the server had, so save
   // can work out which rows to add, update or remove.
   const [jutsuLevels, setJutsuLevels] = useState<Record<number, number>>({});
@@ -212,6 +217,13 @@ export default function CharacterCreator({
   const [stuntsExpanded, setStuntsExpanded] = useState(true);
   const [customExpanded, setCustomExpanded] = useState(true);
   const [skillToAdd, setSkillToAdd] = useState("");
+  // "New skill" row: creates a custom skill in the registry and adds it.
+  const [newSkillName, setNewSkillName] = useState("");
+  const [newSkillCategory, setNewSkillCategory] = useState<SkillCategory>("knowledge");
+  const [newSkillCost, setNewSkillCost] = useState("1");
+  const [newSkillBusy, setNewSkillBusy] = useState(false);
+  const [newSkillError, setNewSkillError] = useState<string | null>(null);
+  const [fatePoints, setFatePoints] = useState(3); // new characters only; imported from a sheet
   const { stunts: stuntRegistry } = useStunts(apiBaseUrl);
   const [expandedCategories, setExpandedCategories] = useState<Set<SkillCategory>>(
     new Set(["combat"])
@@ -297,16 +309,8 @@ export default function CharacterCreator({
     // The sheet and its known jutsu (own table) load together so the form
     // and the unsaved-edit signature are filled in one go.
     Promise.all([
-      fetch(`${apiBaseUrl}/characters/${characterId}`).then(async (response) => {
-        if (!response.ok) {
-          const body = await response.json().catch(() => null);
-          throw new Error(body?.message ?? `Server responded with ${response.status}`);
-        }
-        return response.json();
-      }),
-      fetch(`${apiBaseUrl}/characters/${characterId}/jutsu`)
-        .then((r) => (r.ok ? r.json() : []))
-        .catch(() => []),
+      api(`${apiBaseUrl}/characters/${characterId}`),
+      api(`${apiBaseUrl}/characters/${characterId}/jutsu`).catch(() => []),
     ])
       .then(([character, rows]: [CharacterSnapshot["sheet"], { jutsuId: number; level: number }[]]) => {
         if (cancelled) return;
@@ -319,7 +323,7 @@ export default function CharacterCreator({
       })
       .catch((err) => {
         if (cancelled) return;
-        setLoadError(err instanceof Error ? err.message : "Failed to load character.");
+        setLoadError(errorText(err, "Failed to load character."));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -333,20 +337,6 @@ export default function CharacterCreator({
   useEffect(() => {
     void refreshLog();
   }, [refreshLog]);
-
-  // Registry of every jutsu the player could add.
-  useEffect(() => {
-    let cancelled = false;
-    fetch(`${apiBaseUrl}/jutsu`)
-      .then((r) => (r.ok ? r.json() : []))
-      .then((rows: JutsuOption[]) => {
-        if (!cancelled) setJutsuRegistry(rows);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [apiBaseUrl]);
 
   const jutsuById = useMemo(
     () => new Map([...snapshotJutsu, ...jutsuRegistry].map((j) => [j.id, j] as const)),
@@ -464,9 +454,23 @@ export default function CharacterCreator({
       .map((d) => ({ name: d.name, effect: d.effect })),
     [sheetStunts, stuntById, stuntStatus]
   );
+  // Skills match by name, category ("category:combat") or tag; jutsu by
+  // tag or element ("tag:elem:Fire")
   const bonusOf = useCallback(
-    (skill: string) => stuntBonusesFor(skill, activeStuntEffects, (n) => skillRanks[n] ?? 0),
+    (skill: SkillDefinition, rank: number) => stuntBonusesFor(
+      { name: skill.name, kind: "skill", rank, category: skill.category, tags: skill.tags ?? [] },
+      activeStuntEffects, (n) => skillRanks[n] ?? 0),
     [activeStuntEffects, skillRanks]
+  );
+  const jutsuBonusOf = useCallback(
+    (id: number, level: number) => {
+      const j = jutsuById.get(id);
+      if (!j) return [];
+      return stuntBonusesFor(
+        { name: j.name, kind: "jutsu", rank: level, element: j.element, tags: jutsuMeta.get(id)?.tags ?? [] },
+        activeStuntEffects, (n) => skillRanks[n] ?? 0);
+    },
+    [jutsuById, jutsuMeta, activeStuntEffects, skillRanks]
   );
   const isOverBudget = remaining < 0;
 
@@ -541,17 +545,8 @@ export default function CharacterCreator({
   async function syncJutsu(savedId: string) {
     const target = activeJutsuLevels; // stunt actions stored at their skill's rank
     const base = `${apiBaseUrl}/characters/${savedId}/jutsu`;
-    const send = async (url: string, method: string, body?: unknown) => {
-      const r = await fetch(url, {
-        method,
-        headers: body ? { "Content-Type": "application/json" } : undefined,
-        body: body ? JSON.stringify(body) : undefined,
-      });
-      if (!r.ok) {
-        const b = await r.json().catch(() => null);
-        throw new Error(b?.message ?? `Saving jutsu failed (${r.status})`);
-      }
-    };
+    const send = (url: string, method: string, body?: unknown) =>
+      api(url, { method, body, fallback: "Saving jutsu failed." });
     for (const idStr of Object.keys(loadedJutsu)) {
       if (target[Number(idStr)] === undefined) await send(`${base}/${idStr}`, "DELETE");
     }
@@ -570,6 +565,46 @@ export default function CharacterCreator({
     setSkillToAdd("");
   }
 
+  /** Creates a custom skill in the registry and puts it on this sheet. */
+  async function createAndAddSkill() {
+    const costMultiplier = parseMultiplier(newSkillCost);
+    if (costMultiplier === null) {
+      setNewSkillError("The XP multiplier must be a number above 0, such as 1.5.");
+      return;
+    }
+    setNewSkillBusy(true);
+    setNewSkillError(null);
+    try {
+      const created = await createCustomSkill(apiBaseUrl, { name: newSkillName.trim(), category: newSkillCategory, costMultiplier });
+      setSkillRanks((prev) => ({ ...prev, [created]: 1 }));
+      setSkillsKey((k) => k + 1);
+      setNewSkillName("");
+      setNewSkillCost("1");
+    } catch (err) {
+      setNewSkillError(err instanceof Error ? err.message : "Couldn't create the skill.");
+    } finally {
+      setNewSkillBusy(false);
+    }
+  }
+
+  /** Puts an imported Google Sheet into the form. Unsaved until Save. */
+  function applyImport({ sheet, match, createdSkills, createdJutsu }: SheetImportResult) {
+    if (createdSkills > 0) setSkillsKey((k) => k + 1);
+    if (createdJutsu.length > 0) setJutsuRegistry((prev) => [...prev, ...createdJutsu]);
+    if (sheet.name) setName(sheet.name);
+    if (sheet.aspects.length > 0) setAspects(sheet.aspects);
+    if (sheet.fatePoints !== null) setFatePoints(sheet.fatePoints);
+    setSkillRanks((prev) => ({ ...prev, ...match.skills }));
+    setJutsuLevels((prev) => ({ ...prev, ...match.jutsu }));
+    setSheetStunts((prev) => [
+      ...prev,
+      ...match.stunts
+        .filter((x) => !prev.some((p) => p.stuntId === x.stuntId))
+        .map((x) => ({ ...x, xpCost: stuntRegistry.find((r) => r.id === x.stuntId)?.xpCost ?? 0 })),
+    ]);
+    setExpandedCategories(new Set(SKILL_CATEGORIES.map((c) => c.id)));
+  }
+
   function removeCustomSkill(name: string) {
     setSkillRanks((prev) => {
       const next = { ...prev };
@@ -581,11 +616,6 @@ export default function CharacterCreator({
   function setRank(skillName: string, rank: number) {
     const clamped = Math.max(0, Math.min(MAX_RANK, rank));
     setSkillRanks((prev) => ({ ...prev, [skillName]: clamped }));
-  }
-
-  function adjustRank(skillName: string, delta: number) {
-    const current = skillRanks[skillName] ?? 0;
-    setRank(skillName, current + delta);
   }
 
   function toggleCategory(category: SkillCategory) {
@@ -671,99 +701,33 @@ export default function CharacterCreator({
     }, false);
   }
 
-  /** One skill row: stepper, slider, level, AB, XP and the stunt bonus
+  /** One skill row: − level +, AB, XP and the stunt bonus
    *  ("→ 43": the effective level rolled in combat; AB unchanged). Custom
    *  skills get a remove button and their requirements. */
   function renderSkillRow(skill: SkillDefinition, removable = false) {
     const disabled = isCivilian && skill.category === "ninjutsu";
     const rank = disabled ? 0 : skillRanks[skill.name] ?? 0;
-    const ab = aspectBonusForRank(rank);
     const cost = cumulativeCost(rank, skill.costMultiplier);
-    const bonus = rank > 0 ? bonusOf(skill.name) : [];
-    const bonusTotal = bonus.reduce((a, b) => a + b.value, 0);
+    const bonus = rank > 0 ? bonusOf(skill, rank) : [];
     const reqs = skillReqStatus.get(skill.name) ?? [];
     return (
-      <div
+      <LevelRow
         key={skill.name}
-        style={{
-          ...styles.skillRow,
-          ...(removable ? { gridTemplateColumns: "180px 28px 1fr 28px 120px 24px" } : {}),
-          opacity: disabled ? 0.45 : 1,
-        }}
-      >
-        <div style={styles.skillNameBlock}>
-          <span style={styles.skillName}>
-            {skill.name}
-            {skill.costMultiplier !== 1 && (
-              <span style={styles.costMultiplierTag}>×{formatMultiplier(skill.costMultiplier)} xp</span>
-            )}
-          </span>
-          <span style={styles.skillDescription}>{skill.description}</span>
-          {reqs.length > 0 && (
-            <span style={styles.reqList}>
-              {reqs.map((r, i) => (
-                <span key={i} style={r.met === true ? styles.reqMet : r.met === false ? styles.reqUnmet : styles.reqUnknown}>
-                  {r.met === true ? "✓" : r.met === false ? "✗" : "?"} {r.text}
-                </span>
-              ))}
-            </span>
+        name={<>
+          {skill.name}
+          {skill.costMultiplier !== 1 && (
+            <span style={styles.costMultiplierTag}>×{formatMultiplier(skill.costMultiplier)} xp</span>
           )}
-        </div>
-
-        <button
-          style={styles.stepperButton}
-          onClick={() => adjustRank(skill.name, -1)}
-          disabled={disabled || rank <= 0}
-          aria-label={`Decrease ${skill.name}`}
-        >
-          −
-        </button>
-
-        <input
-          type="range"
-          min={0}
-          max={MAX_RANK}
-          step={1}
-          value={rank}
-          disabled={disabled}
-          onChange={(e) => setRank(skill.name, Number(e.target.value))}
-          style={styles.slider}
-        />
-
-        <button
-          style={styles.stepperButton}
-          onClick={() => adjustRank(skill.name, 1)}
-          disabled={disabled || rank >= MAX_RANK}
-          aria-label={`Increase ${skill.name}`}
-        >
-          +
-        </button>
-
-        <div style={styles.skillReadout}>
-          <RankInput value={rank} min={0} max={MAX_RANK} disabled={disabled}
-            label={`${skill.name} level`} onChange={(v) => setRank(skill.name, v)} />
-          {bonusTotal !== 0 && (
-            <span
-              style={styles.bonusValue}
-              title={bonus.map((b) => `${b.value > 0 ? "+" : ""}${b.value} ${b.stunt}`).join("\n") + "\nAdded to rolls; AB unchanged."}
-            >
-              → {rank + bonusTotal} ({bonusTotal > 0 ? "+" : ""}{bonusTotal} stunts)
-            </span>
-          )}
-          <span style={styles.abValue}>AB +{ab}</span>
-          <span style={styles.costValue}>{cost} xp</span>
-        </div>
-        {removable && (
-          <button
-            style={styles.removeButton}
-            onClick={() => removeCustomSkill(skill.name)}
-            aria-label={`Remove ${skill.name}`}
-            title="Remove"
-          >
-            ×
-          </button>
-        )}
-      </div>
+        </>}
+        description={skill.description}
+        reqs={reqs}
+        label={skill.name}
+        level={rank} min={0} locked={disabled} dim={disabled}
+        onLevel={(v) => setRank(skill.name, v)}
+        bonus={bonus}
+        cost={<span style={styles.costValue}>{cost} xp</span>}
+        onRemove={removable ? () => removeCustomSkill(skill.name) : undefined}
+      />
     );
   }
 
@@ -805,24 +769,13 @@ export default function CharacterCreator({
             name: name.trim(),
             isNpc,
             isCivilian,
-            startingFatePoints: 3,
+            startingFatePoints: fatePoints,
             skills: skillRanks,
             stunts: stuntInput,
             ...condition,
           };
 
-      const response = await fetch(url, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-
-      if (!response.ok) {
-        const responseBody = await response.json().catch(() => null);
-        throw new Error(responseBody?.message ?? `Server responded with ${response.status}`);
-      }
-
-      const saved = await response.json();
+      const saved = await api(url, { method, body });
       await syncJutsu(saved.id);
       // Record the save as a version (snapshot of sheet + jutsu) on the
       // active branch. A brand-new character starts main here.
@@ -944,6 +897,15 @@ export default function CharacterCreator({
               NPC (not kept between encounters; can be added more than once)
             </label>
           </header>
+
+          <SheetImportPanel
+            apiBaseUrl={apiBaseUrl}
+            userId={ownerId}
+            skills={skills}
+            jutsu={jutsuRegistry.filter((j) => !jutsuMeta.get(j.id)?.isAction)}
+            stunts={stuntRegistry.map((x) => ({ id: x.id, name: x.name, repeatable: x.tags.includes(STUNT_TAG.repeatable) }))}
+            onApply={applyImport}
+          />
 
           <section style={styles.aspectPanel}>
             <p style={styles.aspectTitle}>Aspects</p>
@@ -1080,6 +1042,41 @@ export default function CharacterCreator({
                     Add skill
                   </button>
                 </div>
+                <div style={{ ...styles.addJutsuRow, flexWrap: "wrap" }}>
+                  <input
+                    style={{ ...styles.aspectInput, flex: "1 1 180px" }}
+                    value={newSkillName}
+                    placeholder="Or name a new skill, e.g. Cooking"
+                    aria-label="New skill name"
+                    onChange={(e) => setNewSkillName(e.target.value)}
+                  />
+                  <select
+                    style={{ ...styles.jutsuSelect, flex: "0 0 auto", width: "auto" }}
+                    value={newSkillCategory}
+                    aria-label="New skill category"
+                    onChange={(e) => setNewSkillCategory(e.target.value as SkillCategory)}
+                  >
+                    {SKILL_CATEGORIES.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+                  </select>
+                  <label style={styles.jutsuNoteInline}>
+                    XP ×{" "}
+                    <input
+                      style={{ ...styles.rankInput, width: "48px" }}
+                      inputMode="decimal"
+                      value={newSkillCost}
+                      aria-label="New skill XP multiplier"
+                      onChange={(e) => setNewSkillCost(e.target.value)}
+                    />
+                  </label>
+                  <button
+                    style={{ ...styles.addButton, ...(newSkillName.trim() && !newSkillBusy ? {} : styles.submitButtonDisabled) }}
+                    onClick={() => void createAndAddSkill()}
+                    disabled={!newSkillName.trim() || newSkillBusy}
+                  >
+                    Create and add
+                  </button>
+                </div>
+                {newSkillError && <p style={{ ...styles.errorText, padding: "0 1rem 0.6rem" }}>{newSkillError}</p>}
               </div>
             )}
           </section>
@@ -1112,55 +1109,22 @@ export default function CharacterCreator({
                     const cost = jutsuCostById[id] ?? 0;
                     const halved = !action && cost !== cumulativeCost(shown, 1);
                     const reqs = jutsuReqStatus.get(id) ?? [];
+                    const jBonus = jutsuBonusOf(id, shown);
                     return (
-                      <div key={id} style={{ ...styles.skillRow, gridTemplateColumns: "180px 28px 1fr 28px 120px 24px" }}>
-                        <div style={styles.skillNameBlock}>
-                          <span style={styles.skillName}>{jutsu?.name ?? `Jutsu #${id}`}</span>
-                          <span style={styles.skillDescription}>
-                            {jutsu ? `${jutsu.element} · ${jutsu.type}` : "Not in the jutsu registry"}
-                            {action && " · stunt action"}
-                            {locked && ` · level = ${meta?.levelSkill}`}
-                          </span>
-                          {reqs.length > 0 && (
-                            <span style={styles.reqList}>
-                              {reqs.map((r, i) => (
-                                <span key={i} style={r.met === true ? styles.reqMet : r.met === false ? styles.reqUnmet : styles.reqUnknown}>
-                                  {r.met === true ? "✓" : r.met === false ? "✗" : "?"} {r.text}
-                                </span>
-                              ))}
-                            </span>
-                          )}
-                        </div>
-                        <button
-                          style={styles.stepperButton}
-                          onClick={() => setJutsuLevel(id, level - 1)}
-                          disabled={locked || level <= 1}
-                          aria-label={`Decrease ${jutsu?.name ?? "jutsu"}`}
-                        >
-                          −
-                        </button>
-                        <input
-                          type="range"
-                          min={1}
-                          max={MAX_RANK}
-                          step={1}
-                          value={shown}
-                          disabled={locked}
-                          onChange={(e) => setJutsuLevel(id, Number(e.target.value))}
-                          style={styles.slider}
-                        />
-                        <button
-                          style={styles.stepperButton}
-                          onClick={() => setJutsuLevel(id, level + 1)}
-                          disabled={locked || level >= MAX_RANK}
-                          aria-label={`Increase ${jutsu?.name ?? "jutsu"}`}
-                        >
-                          +
-                        </button>
-                        <div style={styles.skillReadout}>
-                          <RankInput value={shown} min={1} max={MAX_RANK} disabled={locked}
-                            label={`${jutsu?.name ?? "Jutsu"} level`} onChange={(v) => setJutsuLevel(id, v)} />
-                          <span style={styles.abValue}>AB +{aspectBonusForRank(shown)}</span>
+                      <LevelRow
+                        key={id}
+                        name={jutsu?.name ?? `Jutsu #${id}`}
+                        description={<>
+                          {jutsu ? `${jutsu.element} · ${jutsu.type}` : "Not in the jutsu registry"}
+                          {action && " · stunt action"}
+                          {locked && ` · level = ${meta?.levelSkill}`}
+                        </>}
+                        reqs={reqs}
+                        label={jutsu?.name ?? "Jutsu"}
+                        level={shown} min={1} locked={locked}
+                        onLevel={(v) => setJutsuLevel(id, v)}
+                        bonus={jBonus}
+                        cost={
                           <span
                             style={styles.costValue}
                             title={action ? "Stunt action: paid for by its stunt"
@@ -1168,16 +1132,9 @@ export default function CharacterCreator({
                           >
                             {cost} xp{halved ? " (½)" : action ? " (stunt)" : ""}
                           </span>
-                        </div>
-                        <button
-                          style={styles.removeButton}
-                          onClick={() => removeJutsu(id)}
-                          aria-label={`Remove ${jutsu?.name ?? "jutsu"}`}
-                          title="Remove"
-                        >
-                          ×
-                        </button>
-                      </div>
+                        }
+                        onRemove={() => removeJutsu(id)}
+                      />
                     );
                   })}
                 {!isCivilian && (
@@ -1245,19 +1202,7 @@ export default function CharacterCreator({
                             {describeBonusGroup(g)}{unmet ? " — inactive until requirements are met" : ""}
                           </span>
                         ))}
-                        {reqs.length > 0 && (
-                          <span style={styles.reqList}>
-                            {reqs.map((r, i) => (
-                              <span
-                                key={i}
-                                style={r.met === true ? styles.reqMet : r.met === false ? styles.reqUnmet : styles.reqUnknown}
-                                title={r.met === null ? "Not checked by the app" : undefined}
-                              >
-                                {r.met === true ? "✓" : r.met === false ? "✗" : "?"} {r.text}
-                              </span>
-                            ))}
-                          </span>
-                        )}
+                        <RequirementList reqs={reqs} />
                       </div>
                       <input
                         style={styles.stuntNote}
@@ -1454,10 +1399,90 @@ export default function CharacterCreator({
 // (#5C7A6E) reserved for chakra-related accents elsewhere in the app.
 // ---------------------------------------------------------------------------
 
+/** A skill or jutsu requirement checklist: ✓ met, ✗ unmet, ? not checked ("other" text). */
+function RequirementList({ reqs }: { reqs: RequirementStatus[] }) {
+  if (reqs.length === 0) return null;
+  return (
+    <span style={styles.reqList}>
+      {reqs.map((r, i) => (
+        <span
+          key={i}
+          style={r.met === true ? styles.reqMet : r.met === false ? styles.reqUnmet : styles.reqUnknown}
+          title={r.met === null ? "Not checked by the app" : undefined}
+        >
+          {r.met === true ? "✓" : r.met === false ? "✗" : "?"} {r.text}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/**
+ * One skill or jutsu row on the sheet: name, description and requirements,
+ * − level +, then the stunt bonus ("→ 43": the effective level rolled in
+ * combat; AB unchanged), AB and XP, and a remove button when given.
+ */
+function LevelRow(p: {
+  name: React.ReactNode; description: React.ReactNode; reqs: RequirementStatus[];
+  /** Used in the buttons' accessible names. */
+  label: string;
+  level: number; min: number;
+  /** Level can't be changed (civilian ninjutsu, stunt actions). */
+  locked?: boolean;
+  /** Greyed out (civilian ninjutsu). */
+  dim?: boolean;
+  onLevel: (v: number) => void;
+  bonus: { stunt: string; value: number }[];
+  cost: React.ReactNode;
+  onRemove?: () => void;
+}) {
+  const { level, min, locked } = p;
+  return (
+    <div
+      style={{
+        ...styles.skillRow,
+        ...(p.onRemove ? { gridTemplateColumns: "minmax(0, 1fr) 28px 56px 28px 120px 24px" } : {}),
+        opacity: p.dim ? 0.45 : 1,
+      }}
+    >
+      <div style={styles.skillNameBlock}>
+        <span style={styles.skillName}>{p.name}</span>
+        <span style={styles.skillDescription}>{p.description}</span>
+        <RequirementList reqs={p.reqs} />
+      </div>
+
+      <button style={styles.stepperButton} onClick={() => p.onLevel(level - 1)}
+        disabled={locked || level <= min} aria-label={`Decrease ${p.label}`}>
+        −
+      </button>
+      <RankInput value={level} min={min} max={MAX_RANK} disabled={locked}
+        label={`${p.label} level`} onChange={p.onLevel} />
+      <button style={styles.stepperButton} onClick={() => p.onLevel(level + 1)}
+        disabled={locked || level >= MAX_RANK} aria-label={`Increase ${p.label}`}>
+        +
+      </button>
+
+      <div style={styles.skillReadout}>
+        <BonusTag base={level} parts={p.bonus.map((b) => ({ name: b.stunt, value: b.value }))} label="stunts"
+          note="Added to rolls; AB unchanged." style={styles.bonusValue} />
+        <span style={styles.abValue}>AB +{aspectBonusForRank(level)}</span>
+        {p.cost}
+      </div>
+      {p.onRemove && (
+        <button style={styles.removeButton} onClick={p.onRemove} aria-label={`Remove ${p.label}`} title="Remove">
+          ×
+        </button>
+      )}
+    </div>
+  );
+}
+
 /**
  * Type a skill / jutsu level directly. Keeps its own draft text so the box
  * can be cleared while typing; valid numbers apply as you type, and Enter /
  * leaving the box clamps to min…max (and restores the value if left empty).
+ * A text box, not type="number": that would add a second pair of up/down
+ * arrows next to − / +. The arrow keys still step the level.
  */
 function RankInput({ value, min, max, disabled, label, onChange }: {
   value: number; min: number; max: number; disabled?: boolean; label: string;
@@ -1473,11 +1498,8 @@ function RankInput({ value, min, max, disabled, label, onChange }: {
   };
   return (
     <input
-      type="number"
+      type="text"
       inputMode="numeric"
-      min={min}
-      max={max}
-      step={1}
       value={draft ?? String(value)}
       disabled={disabled}
       aria-label={label}
@@ -1488,7 +1510,14 @@ function RankInput({ value, min, max, disabled, label, onChange }: {
         if (e.target.value.trim() !== "" && Number.isInteger(n) && n >= min && n <= max) onChange(n);
       }}
       onBlur={commit}
-      onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+        const step = e.key === "ArrowUp" ? 1 : e.key === "ArrowDown" ? -1 : 0;
+        if (step === 0) return;
+        e.preventDefault();
+        setDraft(null);
+        onChange(Math.max(min, Math.min(max, value + step)));
+      }}
     />
   );
 }
@@ -1627,7 +1656,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   skillRow: {
     display: "grid",
-    gridTemplateColumns: "180px 28px 1fr 28px 120px",
+    gridTemplateColumns: "minmax(0, 1fr) 28px 56px 28px 120px",
     alignItems: "center",
     gap: "0.75rem",
     padding: "0.6rem 1rem",
@@ -1668,9 +1697,6 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: "16px",
     lineHeight: 1,
   },
-  slider: {
-    width: "100%",
-  },
   skillReadout: {
     display: "flex",
     flexDirection: "column",
@@ -1682,15 +1708,16 @@ const styles: Record<string, React.CSSProperties> = {
     color: "#E8E3D3",
   },
   rankInput: {
-    width: "56px",
+    width: "100%",
+    boxSizing: "border-box",
     fontSize: "16px",
     fontFamily: "'IBM Plex Mono', monospace",
     color: "#E8E3D3",
     background: "#15151A",
     border: "1px solid #3A3A40",
     borderRadius: "3px",
-    padding: "1px 4px",
-    textAlign: "right",
+    padding: "3px 4px",
+    textAlign: "center",
   },
   abValue: {
     fontSize: "11px",

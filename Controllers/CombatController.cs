@@ -77,12 +77,14 @@
 
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using FatedToDie.Combat;
 using FatedToDie.Data;
 using FatedToDie.Middleware;
 using StuntEffect = FatedToDie.Models.StuntEffect;
 using StuntBonusCalc = FatedToDie.Models.StuntBonusCalc;
+using BonusSubject = FatedToDie.Models.BonusSubject;
 using StuntSheetFacts = FatedToDie.Models.StuntSheetFacts;
 using StuntRules = FatedToDie.Models.StuntRules;
 
@@ -93,6 +95,9 @@ namespace FatedToDie.Controllers;
 [ServiceFilter(typeof(RequireAuthFilter))]
 public sealed class CombatController : ControllerBase
 {
+    /// <summary>Longest stress track a hand-made unit can have (a sheet's tops out at 8).</summary>
+    private const int MaxStressBoxes = 100;
+
     private readonly CombatSessionStore _store;
     private readonly FatedToDieDbContext _db;
 
@@ -100,6 +105,29 @@ public sealed class CombatController : ControllerBase
     {
         _store = store;
         _db = db;
+    }
+
+    // ── Lookups: the session / unit a route names, or the 404 to return ──────
+    // Used as `if (!FindSession(id, out var s, out var missing)) return missing;`
+
+    private bool FindSession(string id, [NotNullWhen(true)] out CombatSession? s, [NotNullWhen(false)] out IActionResult? missing)
+    {
+        s = _store.Get(id);
+        missing = s is null ? NotFound(new { message = $"No session '{id}'." }) : null;
+        return s is not null;
+    }
+
+    private bool FindEntity(CombatSession s, string entityId, [NotNullWhen(true)] out CombatEntity? e, [NotNullWhen(false)] out IActionResult? missing)
+    {
+        missing = s.Entities.TryGetValue(entityId, out e) ? null : NotFound(new { message = $"No entity '{entityId}'." });
+        return e is not null;
+    }
+
+    private bool FindZone(CombatSession s, string zoneId, [NotNullWhen(true)] out CombatZone? zone, [NotNullWhen(false)] out IActionResult? missing)
+    {
+        zone = s.Zones.FirstOrDefault(z => z.Id == zoneId);
+        missing = zone is null ? NotFound(new { message = $"No zone '{zoneId}'." }) : null;
+        return zone is not null;
     }
 
     // ── Session CRUD ────────────────────────────────────────────────────────
@@ -128,8 +156,7 @@ public sealed class CombatController : ControllerBase
     [HttpGet("{id}")]
     public IActionResult Get(string id)
     {
-        var s = _store.Get(id);
-        return s is null ? NotFound(new { message = $"No session '{id}'." }) : Ok(s);
+        return FindSession(id, out var s, out var missing) ? Ok(s) : missing;
     }
 
     [HttpDelete("{id}")]
@@ -145,8 +172,7 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/zones")]
     public IActionResult AddZone(string id, [FromBody] AddZoneRequest req)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
         if (string.IsNullOrWhiteSpace(req.Label))
             return BadRequest(new { message = "Zone label is required." });
 
@@ -167,10 +193,8 @@ public sealed class CombatController : ControllerBase
     [HttpPut("{id}/zones/{zoneId}")]
     public IActionResult UpdateZone(string id, string zoneId, [FromBody] UpdateZoneRequest req)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        var zone = s.Zones.FirstOrDefault(z => z.Id == zoneId);
-        if (zone is null) return NotFound(new { message = $"No zone '{zoneId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindZone(s, zoneId, out var zone, out missing)) return missing;
 
         if (!string.IsNullOrWhiteSpace(req.Label)) zone.Label = req.Label.Trim();
         zone.Position   = new ZonePosition(req.X, req.Y);
@@ -190,10 +214,8 @@ public sealed class CombatController : ControllerBase
     [HttpPut("{id}/zones/{zoneId}/border")]
     public IActionResult SetBorder(string id, string zoneId, [FromBody] SetBorderRequest req)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        var zone = s.Zones.FirstOrDefault(z => z.Id == zoneId);
-        if (zone is null) return NotFound(new { message = $"No zone '{zoneId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindZone(s, zoneId, out var zone, out missing)) return missing;
         if (req.Value < -1 || req.Value > 20)
             return BadRequest(new { message = "Border must be between -1 (impassable) and 20." });
 
@@ -223,10 +245,8 @@ public sealed class CombatController : ControllerBase
     [HttpDelete("{id}/zones/{zoneId}")]
     public IActionResult RemoveZone(string id, string zoneId)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        var zone = s.Zones.FirstOrDefault(z => z.Id == zoneId);
-        if (zone is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindZone(s, zoneId, out var zone, out missing)) return missing;
         if (zone.EntityIds.Count > 0)
             return Conflict(new { message = "Cannot remove a zone that contains entities. Move them first." });
         s.Zones.Remove(zone);
@@ -238,10 +258,11 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/entities")]
     public IActionResult AddEntity(string id, [FromBody] AddEntityRequest req)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
         if (string.IsNullOrWhiteSpace(req.Name))
             return BadRequest(new { message = "Entity name is required." });
+        if (req.PhysicalStressBoxes is < 0 or > MaxStressBoxes || req.MentalStressBoxes is < 0 or > MaxStressBoxes)
+            return BadRequest(new { message = $"Stress boxes must be between 0 and {MaxStressBoxes}." });
 
         CombatZone? zone = null;
         if (!string.IsNullOrWhiteSpace(req.ZoneId))
@@ -299,8 +320,7 @@ public sealed class CombatController : ControllerBase
     public async Task<IActionResult> AddFromCharacter(
         string id, [FromBody] AddFromCharacterRequest req, CancellationToken ct)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
         if (s.Phase == CombatPhase.Ended)
             return BadRequest(new { message = "This combat has ended." });
 
@@ -412,8 +432,7 @@ public sealed class CombatController : ControllerBase
     [HttpDelete("{id}/entities/{entityId}")]
     public IActionResult RemoveEntity(string id, string entityId)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
         if (!s.Entities.Remove(entityId))
             return NotFound(new { message = $"No entity '{entityId}'." });
 
@@ -447,10 +466,8 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/entities/{entityId}/move")]
     public IActionResult MoveEntity(string id, string entityId, [FromBody] MoveEntityRequest req)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        if (!s.Entities.TryGetValue(entityId, out var entity))
-            return NotFound(new { message = $"No entity '{entityId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindEntity(s, entityId, out var entity, out missing)) return missing;
         if (s.Phase == CombatPhase.Ended)
             return BadRequest(new { message = "This combat has ended." });
 
@@ -556,10 +573,8 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/entities/{entityId}/actions/spend")]
     public IActionResult SpendAction(string id, string entityId, [FromBody] SpendActionRequest req)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        if (!s.Entities.TryGetValue(entityId, out var e))
-            return NotFound(new { message = $"No entity '{entityId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindEntity(s, entityId, out var e, out missing)) return missing;
         if (Spend(s, e, req.Kind, req.Reflexive || req.Force) is { } refusal) return refusal;
         return Ok(e);
     }
@@ -574,10 +589,8 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/entities/{entityId}/actions/adjust")]
     public IActionResult AdjustActions(string id, string entityId, [FromBody] AdjustActionRequest req)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        if (!s.Entities.TryGetValue(entityId, out var e))
-            return NotFound(new { message = $"No entity '{entityId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindEntity(s, entityId, out var e, out missing)) return missing;
         if (s.Phase == CombatPhase.Ended)
             return BadRequest(new { message = "This combat has ended." });
 
@@ -599,10 +612,8 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/entities/{entityId}/sprint")]
     public async Task<IActionResult> Sprint(string id, string entityId, CancellationToken ct)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        if (!s.Entities.TryGetValue(entityId, out var e))
-            return NotFound(new { message = $"No entity '{entityId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindEntity(s, entityId, out var e, out missing)) return missing;
         // Passive stunt bonuses to Athletics (Iron Nerve…) add to the roll
         var athletics = (await LoadAbilities(e, ct)).Find(new AbilityRef { Kind = "skill", Name = "Athletics" });
         if (Spend(s, e, ActionKind.Standard) is { } refusal) return refusal;
@@ -638,10 +649,8 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/entities/{entityId}/quick-step")]
     public IActionResult QuickStep(string id, string entityId)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        if (!s.Entities.TryGetValue(entityId, out var e))
-            return NotFound(new { message = $"No entity '{entityId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindEntity(s, entityId, out var e, out missing)) return missing;
         if (Spend(s, e, ActionKind.Supplemental) is { } refusal) return refusal;
 
         e.QuickSteps++;
@@ -655,10 +664,8 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/entities/{entityId}/movement-adjust")]
     public IActionResult AdjustMovement(string id, string entityId, [FromBody] MovementAdjustRequest req)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        if (!s.Entities.TryGetValue(entityId, out var e))
-            return NotFound(new { message = $"No entity '{entityId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindEntity(s, entityId, out var e, out missing)) return missing;
         if (s.Phase != CombatPhase.Active)
             return Conflict(new { reason = "phase", message = "Movement shifts only apply once combat has started." });
 
@@ -681,10 +688,8 @@ public sealed class CombatController : ControllerBase
     [HttpGet("{id}/entities/{entityId}/abilities")]
     public async Task<IActionResult> GetAbilities(string id, string entityId, CancellationToken ct)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        if (!s.Entities.TryGetValue(entityId, out var e))
-            return NotFound(new { message = $"No entity '{entityId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindEntity(s, entityId, out var e, out missing)) return missing;
 
         var set = await LoadAbilities(e, ct);
         return Ok(new { entityId, characterId = e.CharacterId, skills = set.Skills, jutsu = set.Jutsu });
@@ -726,10 +731,10 @@ public sealed class CombatController : ControllerBase
             .Select(cs =>
             {
                 var tags = CombatProfiles.ParseStrings(cs.Skill.TagsJson);
-                var bonus = StuntBonusCalc.For(cs.Skill.Name, stunts, RankOf);
+                var bonus = StuntBonusCalc.For(BonusSubject.Skill(cs.Skill.Name, cs.Rank, cs.Skill.Category, tags), stunts, RankOf);
                 var profile = CombatProfiles.ForSkill(cs.Skill.Name, cs.Rank, tags) with
                 {
-                    StuntBonus = bonus.Sum(b => b.Value),
+                    StuntBonus = Amounts.Sum(bonus.Select(b => b.Value)),
                     StuntLabel = bonus.Count == 0 ? null : string.Join(", ", bonus.Select(b => b.Stunt).Distinct()),
                 };
                 return new AbilitySkill
@@ -750,7 +755,14 @@ public sealed class CombatController : ControllerBase
             {
                 // Stunt actions (src:StuntAction) roll at their skill's rank
                 int level = CombatProfiles.LevelSkillOf(cj.Jutsu) is { } ls ? RankOf(ls) : cj.Level;
-                var profile = CombatProfiles.ForJutsu(cj.Jutsu, level, RankOf);
+                var jtags = CombatProfiles.ParseStrings(cj.Jutsu.TagsJson);
+                // Stunt bonuses aimed at jutsu (tag:elem:Fire, tag:role:Combat…)
+                var jbonus = StuntBonusCalc.For(BonusSubject.Jutsu(cj.Jutsu.Name, level, cj.Jutsu.Element.ToString(), jtags), stunts, RankOf);
+                var profile = CombatProfiles.ForJutsu(cj.Jutsu, level, RankOf) with
+                {
+                    StuntBonus = Amounts.Sum(jbonus.Select(b => b.Value)),
+                    StuntLabel = jbonus.Count == 0 ? null : string.Join(", ", jbonus.Select(b => b.Stunt).Distinct()),
+                };
                 return new AbilityJutsu
                 {
                     JutsuId       = cj.JutsuId,
@@ -758,7 +770,7 @@ public sealed class CombatController : ControllerBase
                     Type          = cj.Jutsu.Type,
                     Element       = cj.Jutsu.Element,
                     Level         = level,
-                    Tags          = CombatProfiles.ParseStrings(cj.Jutsu.TagsJson),
+                    Tags          = jtags,
                     ChakraCost    = profile.CpPerEffect.Length > 0 ? profile.CpAt(profile.MinEffect) : null,
                     HasSkillBonus = cj.Jutsu.FeaturesJson?.Contains("Skill Bonus", StringComparison.OrdinalIgnoreCase) ?? false,
                     Description   = cj.Jutsu.Description,
@@ -842,12 +854,9 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/entities/{entityId}/attack")]
     public async Task<IActionResult> Attack(string id, string entityId, [FromBody] AttackRequest req, CancellationToken ct)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        if (!s.Entities.TryGetValue(entityId, out var attacker))
-            return NotFound(new { message = $"No entity '{entityId}'." });
-        if (!s.Entities.TryGetValue(req.TargetEntityId, out var target))
-            return NotFound(new { message = $"No entity '{req.TargetEntityId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindEntity(s, entityId, out var attacker, out missing)) return missing;
+        if (!FindEntity(s, req.TargetEntityId, out var target, out missing)) return missing;
 
         if (CheckCanAct(s, attacker, offTurnAllowed: true) is { } phaseRefusal) return phaseRefusal;
         if (target.IsTakenOut)
@@ -1171,10 +1180,8 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/entities/{entityId}/area-attack")]
     public async Task<IActionResult> AreaAttack(string id, string entityId, [FromBody] AreaAttackRequest req, CancellationToken ct)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        if (!s.Entities.TryGetValue(entityId, out var attacker))
-            return NotFound(new { message = $"No entity '{entityId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindEntity(s, entityId, out var attacker, out missing)) return missing;
         if (CheckCanAct(s, attacker, offTurnAllowed: true) is { } phaseRefusal) return phaseRefusal;
 
         var set = await LoadAbilities(attacker, ct);
@@ -1200,7 +1207,7 @@ public sealed class CombatController : ControllerBase
         var targets = new List<CombatEntity>();
         foreach (var tid in ids)
         {
-            if (!s.Entities.TryGetValue(tid, out var t)) return NotFound(new { message = $"No entity '{tid}'." });
+            if (!FindEntity(s, tid, out var t, out missing)) return missing;
             if (t.IsTakenOut) return Conflict(new { reason = "target", message = $"{t.Name} has already been taken out." });
             targets.Add(t);
         }
@@ -1674,10 +1681,8 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/entities/{entityId}/dispel/{jutsuId:int}")]
     public IActionResult Dispel(string id, string entityId, int jutsuId)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        if (!s.Entities.TryGetValue(entityId, out var caster))
-            return NotFound(new { message = $"No entity '{entityId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindEntity(s, entityId, out var caster, out missing)) return missing;
 
         string? name = null, aspectName = null; // aspect text only if nothing names the jutsu
         int removed = 0;
@@ -1726,8 +1731,7 @@ public sealed class CombatController : ControllerBase
     [HttpDelete("{id}/zone-effects/{effectId}")]
     public IActionResult RemoveZoneEffect(string id, string effectId)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
         var fx = s.ZoneEffects.FirstOrDefault(f => f.Id == effectId);
         if (fx is null) return NotFound(new { message = "No such zone effect." });
         s.ZoneEffects.Remove(fx);
@@ -1741,8 +1745,7 @@ public sealed class CombatController : ControllerBase
     [HttpDelete("{id}/constructs/{constructId}")]
     public IActionResult RemoveConstruct(string id, string constructId)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
         var c = s.Constructs.FirstOrDefault(x => x.Id == constructId);
         if (c is null) return NotFound(new { message = "No such construct." });
         s.Constructs.Remove(c);
@@ -1755,8 +1758,7 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/constructs/{constructId}/damage")]
     public IActionResult DamageConstruct(string id, string constructId, [FromBody] ConstructDamageRequest req)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
         var c = s.Constructs.FirstOrDefault(x => x.Id == constructId);
         if (c is null) return NotFound(new { message = "No such construct." });
         var note = BarrierHit(s, c, true, req.Amount);
@@ -1857,6 +1859,35 @@ public sealed class CombatController : ControllerBase
             : null;
 
     /// <summary>
+    /// A buff / debuff put on someone by using a jutsu (cast effects and
+    /// "on the caster" Skill Bonus rows). An element buff applies to that
+    /// element's jutsu, not to skills, so it carries no skill list.
+    /// </summary>
+    private static ActiveBuff NewJutsuBuff(
+        CombatSession s, AbilityProfile ability, CombatEntity caster, BuffDef bd, int effect, int? lastRound,
+        int bonus, double? abK, int? altBonus = null, string? altLabel = null, double? altAbK = null,
+        string? linkedArmorId = null, double armorK = 1, bool onUser = false) => new()
+    {
+        Id = Guid.NewGuid().ToString("N"),
+        SourceName = ability.Name,
+        JutsuId = ability.JutsuId,
+        CasterId = caster.Id,
+        Skills = bd.Element is null ? bd.Skills.ToList() : new(),
+        Element = bd.Element,
+        Bonus = bonus,
+        AbK = abK,
+        AltBonus = altBonus,
+        AltLabel = altLabel,
+        AltAbK = altAbK,
+        LinkedArmorId = linkedArmorId,
+        ArmorK = armorK,
+        Effect = effect,
+        CastOnRound = s.Round,
+        ExpiresAfterRound = lastRound,
+        OnUser = onUser,
+    };
+
+    /// <summary>
     /// Skill Bonus / Skill Penalty rows aimed at the user ("on the caster"):
     /// put on the caster every time the jutsu is used, replacing the last
     /// use's. Returns a log note, or null if there are none.
@@ -1871,21 +1902,8 @@ public sealed class CombatController : ControllerBase
         {
             int v = Math.Abs(bd.Formula.Eval(effect, ability.Rank));
             int amount = bd.Negative ? -v : v;
-            caster.Buffs.Add(new ActiveBuff
-            {
-                Id = Guid.NewGuid().ToString("N"),
-                SourceName = ability.Name,
-                JutsuId = ability.JutsuId,
-                CasterId = caster.Id,
-                Skills = bd.Element is null ? bd.Skills.ToList() : new(),
-                Element = bd.Element,
-                Bonus = amount,
-                AbK = bd.Formula.AbK(bd.Negative),
-                Effect = effect,
-                CastOnRound = s.Round,
-                ExpiresAfterRound = lastRound,
-                OnUser = true,
-            });
+            caster.Buffs.Add(NewJutsuBuff(s, ability, caster, bd, effect, lastRound,
+                bonus: amount, abK: bd.Formula.AbK(bd.Negative), onUser: true));
             parts.Add($"{amount:+0;-0} to {bd.TargetText}");
         }
         var note = $"{caster.Name}: {string.Join(", ", parts)} from using it";
@@ -1972,12 +1990,9 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/entities/{entityId}/cast")]
     public async Task<IActionResult> Cast(string id, string entityId, [FromBody] CastRequest req, CancellationToken ct)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        if (!s.Entities.TryGetValue(entityId, out var caster))
-            return NotFound(new { message = $"No entity '{entityId}'." });
-        if (!s.Entities.TryGetValue(req.TargetEntityId, out var target))
-            return NotFound(new { message = $"No entity '{req.TargetEntityId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindEntity(s, entityId, out var caster, out missing)) return missing;
+        if (!FindEntity(s, req.TargetEntityId, out var target, out missing)) return missing;
         bool setup = s.Phase == CombatPhase.Setup;
         if (s.Phase == CombatPhase.Ended)
             return Conflict(new { reason = "phase", message = "This combat has ended." });
@@ -2113,25 +2128,11 @@ public sealed class CombatController : ControllerBase
             {
                 Fresh(u);
                 if (linked && u != target) continue;
-                u.Buffs.Add(new ActiveBuff
-                {
-                    Id          = Guid.NewGuid().ToString("N"),
-                    SourceName  = ability.Name,
-                    JutsuId     = ability.JutsuId,
-                    CasterId    = caster.Id,
-                    Skills      = bd.Element is null ? bd.Skills.ToList() : new(),
-                    Element     = bd.Element,
-                    Bonus       = linked ? (bd.Negative ? -1 : 1) : amount,
-                    AltBonus    = alt,
-                    AltLabel    = bd.AltLabel,
-                    AbK         = linked ? null : bd.Formula.AbK(bd.Negative),
-                    AltAbK      = bd.Alt?.AbK(bd.Negative),
-                    LinkedArmorId = linked ? armor!.Id : null,
-                    ArmorK      = bd.Formula.K,
-                    Effect      = effect,
-                    CastOnRound = s.Round,
-                    ExpiresAfterRound = lastRound,
-                });
+                u.Buffs.Add(NewJutsuBuff(s, ability, caster, bd, effect, lastRound,
+                    bonus: linked ? (bd.Negative ? -1 : 1) : amount,
+                    abK: linked ? null : bd.Formula.AbK(bd.Negative),
+                    altBonus: alt, altLabel: bd.AltLabel, altAbK: bd.Alt?.AbK(bd.Negative),
+                    linkedArmorId: linked ? armor!.Id : null, armorK: bd.Formula.K));
             }
             var amountText = linked ? $"{(bd.Negative ? "−" : "+")}{bd.Formula.Describe()}" : $"{(amount >= 0 ? "+" : "")}{amount}";
             notes.Add($"{amountText} to {bd.TargetText} for {(bd.Who == "zone" ? $"everyone in {toZone.Label}" : target.Name)}" +
@@ -2207,10 +2208,8 @@ public sealed class CombatController : ControllerBase
     [HttpPatch("{id}/entities/{entityId}/buffs/{buffId}")]
     public IActionResult SetBuffAlt(string id, string entityId, string buffId, [FromBody] SetBuffAltRequest req)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        if (!s.Entities.TryGetValue(entityId, out var e))
-            return NotFound(new { message = $"No entity '{entityId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindEntity(s, entityId, out var e, out missing)) return missing;
         var buff = e.Buffs.FirstOrDefault(b => b.Id == buffId);
         if (buff is null) return NotFound(new { message = "No such buff." });
         if (buff.AltBonus is null)
@@ -2224,10 +2223,8 @@ public sealed class CombatController : ControllerBase
     [HttpDelete("{id}/entities/{entityId}/armors/{armorId}")]
     public IActionResult RemoveArmor(string id, string entityId, string armorId)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        if (!s.Entities.TryGetValue(entityId, out var e))
-            return NotFound(new { message = $"No entity '{entityId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindEntity(s, entityId, out var e, out missing)) return missing;
         var armor = e.Armors.FirstOrDefault(a => a.Id == armorId);
         if (armor is null) return NotFound(new { message = "No such armor." });
         e.Armors.Remove(armor);
@@ -2241,10 +2238,8 @@ public sealed class CombatController : ControllerBase
     [HttpDelete("{id}/entities/{entityId}/buffs/{buffId}")]
     public IActionResult RemoveBuff(string id, string entityId, string buffId)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        if (!s.Entities.TryGetValue(entityId, out var e))
-            return NotFound(new { message = $"No entity '{entityId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindEntity(s, entityId, out var e, out missing)) return missing;
         var buff = e.Buffs.FirstOrDefault(b => b.Id == buffId);
         if (buff is null) return NotFound(new { message = "No such buff." });
         e.Buffs.Remove(buff);
@@ -2403,10 +2398,8 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/entities/{entityId}/absorb")]
     public IActionResult Absorb(string id, string entityId, [FromBody] AbsorbRequest req)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        if (!s.Entities.TryGetValue(entityId, out var e))
-            return NotFound(new { message = $"No entity '{entityId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindEntity(s, entityId, out var e, out missing)) return missing;
         var pending = e.PendingStress.FirstOrDefault(p => p.Id == req.PendingId);
         if (pending is null)
             return NotFound(new { message = "That stress has already been resolved." });
@@ -2480,10 +2473,8 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/entities/{entityId}/full-defense")]
     public IActionResult FullDefense(string id, string entityId)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        if (!s.Entities.TryGetValue(entityId, out var e))
-            return NotFound(new { message = $"No entity '{entityId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindEntity(s, entityId, out var e, out missing)) return missing;
         if (e.IsFullDefense)
             return Conflict(new { reason = "used", message = $"{e.Name} is already on Full Defense." });
         if (Spend(s, e, ActionKind.Standard) is { } refusal) return refusal;
@@ -2504,8 +2495,7 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/start")]
     public IActionResult Start(string id)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
         if (s.Phase != CombatPhase.Setup)
             return BadRequest(new { message = "Session has already started." });
         if (!s.Entities.Any())
@@ -2537,8 +2527,7 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/next-turn")]
     public async Task<IActionResult> NextTurn(string id, CancellationToken ct)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
         if (s.Phase != CombatPhase.Active)
             return BadRequest(new { message = "Session is not active." });
 
@@ -2579,8 +2568,7 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/end-round")]
     public async Task<IActionResult> EndRound(string id, CancellationToken ct)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
         if (s.Phase != CombatPhase.Active)
             return BadRequest(new { message = "Session is not active." });
 
@@ -2597,8 +2585,7 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/melee")]
     public IActionResult DeclareMelee(string id, [FromBody] MeleePairRequest req)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
 
         if (!s.Entities.ContainsKey(req.EntityIdA) || !s.Entities.ContainsKey(req.EntityIdB))
             return NotFound(new { message = "One or both entities not found." });
@@ -2627,8 +2614,7 @@ public sealed class CombatController : ControllerBase
     [HttpDelete("{id}/melee")]
     public IActionResult BreakMelee(string id, [FromBody] MeleePairRequest req)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
 
         var removed = s.MeleePairs.RemoveAll(p =>
             (p.EntityIdA == req.EntityIdA && p.EntityIdB == req.EntityIdB) ||
@@ -2648,8 +2634,7 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/end")]
     public IActionResult EndCombat(string id)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
         if (s.Phase != CombatPhase.Ended)
         {
             s.Phase = CombatPhase.Ended;
@@ -2674,8 +2659,7 @@ public sealed class CombatController : ControllerBase
     [HttpGet("{id}/summary")]
     public async Task<IActionResult> Summary(string id, CancellationToken ct)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound(new { message = $"No session '{id}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
 
         var userId = SessionMiddleware.GetUser(HttpContext)?.Id;
         var characterIds = s.Entities.Values.Select(e => e.CharacterId).Distinct().ToList();
@@ -2734,8 +2718,7 @@ public sealed class CombatController : ControllerBase
     [HttpGet("{id}/log")]
     public IActionResult DownloadLog(string id)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound(new { message = $"No session '{id}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
 
         var sb = new System.Text.StringBuilder();
         sb.AppendLine($"Fated to Die — combat log: {s.Name}");
@@ -2805,8 +2788,7 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/commit")]
     public async Task<IActionResult> CommitResults(string id, CancellationToken ct)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
 
         if (!s.IsCanonical)
             return BadRequest(new
@@ -2920,8 +2902,7 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/aspects/scene")]
     public IActionResult AddSceneAspect(string id, [FromBody] AddAspectRequest req)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
         var aspect = BuildAspect(req, s.Round);
         s.SceneAspects.Add(aspect);
         return Ok(aspect);
@@ -2930,8 +2911,7 @@ public sealed class CombatController : ControllerBase
     [HttpDelete("{id}/aspects/scene/{aspectId}")]
     public IActionResult RemoveSceneAspect(string id, string aspectId)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
         var removed = s.SceneAspects.RemoveAll(a => a.Id == aspectId);
         return removed > 0 ? NoContent() : NotFound();
     }
@@ -2939,10 +2919,8 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/zones/{zoneId}/aspects")]
     public IActionResult AddZoneAspect(string id, string zoneId, [FromBody] AddAspectRequest req)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        var zone = s.Zones.FirstOrDefault(z => z.Id == zoneId);
-        if (zone is null) return NotFound(new { message = $"No zone '{zoneId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindZone(s, zoneId, out var zone, out missing)) return missing;
         var aspect = BuildAspect(req, s.Round);
         zone.ZoneAspects.Add(aspect);
         return Ok(aspect);
@@ -2951,10 +2929,8 @@ public sealed class CombatController : ControllerBase
     [HttpDelete("{id}/zones/{zoneId}/aspects/{aspectId}")]
     public IActionResult RemoveZoneAspect(string id, string zoneId, string aspectId)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        var zone = s.Zones.FirstOrDefault(z => z.Id == zoneId);
-        if (zone is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindZone(s, zoneId, out var zone, out missing)) return missing;
         var removed = zone.ZoneAspects.RemoveAll(a => a.Id == aspectId);
         return removed > 0 ? NoContent() : NotFound();
     }
@@ -2962,10 +2938,8 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/entities/{entityId}/aspects")]
     public IActionResult AddEntityAspect(string id, string entityId, [FromBody] AddAspectRequest req)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        if (!s.Entities.TryGetValue(entityId, out var entity))
-            return NotFound(new { message = $"No entity '{entityId}'." });
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindEntity(s, entityId, out var entity, out missing)) return missing;
         var aspect = BuildAspect(req, s.Round);
         entity.TemporaryAspects.Add(aspect);
         return Ok(aspect);
@@ -2974,9 +2948,8 @@ public sealed class CombatController : ControllerBase
     [HttpDelete("{id}/entities/{entityId}/aspects/{aspectId}")]
     public IActionResult RemoveEntityAspect(string id, string entityId, string aspectId)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
-        if (!s.Entities.TryGetValue(entityId, out var entity)) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
+        if (!FindEntity(s, entityId, out var entity, out missing)) return missing;
         var removed = entity.TemporaryAspects.RemoveAll(a => a.Id == aspectId);
         return removed > 0 ? NoContent() : NotFound();
     }
@@ -2990,8 +2963,7 @@ public sealed class CombatController : ControllerBase
     [HttpPatch("{id}/aspects/{aspectId}/tag")]
     public IActionResult UseTag(string id, string aspectId, [FromBody] UseTagRequest req)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
 
         if (!s.Entities.ContainsKey(req.CharacterId))
             return NotFound(new { message = $"No entity '{req.CharacterId}' in this session." });
@@ -3035,8 +3007,7 @@ public sealed class CombatController : ControllerBase
     [HttpPost("{id}/aspects/{aspectId}/grant-tag")]
     public IActionResult GrantTag(string id, string aspectId, [FromBody] GrantTagRequest req)
     {
-        var s = _store.Get(id);
-        if (s is null) return NotFound();
+        if (!FindSession(id, out var s, out var missing)) return missing;
 
         if (!s.Entities.ContainsKey(req.CharacterId))
             return NotFound(new { message = $"No entity '{req.CharacterId}' in this session." });

@@ -14,6 +14,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { describeLinks, stuntsForJutsu, stuntsForSkill, useStunts, type StuntLink } from "../lib/stunts";
+import { api } from "../../../shared/api";
+import { parseTags } from "../../../shared/tags";
 
 type Props =
   | { kind: "skill"; skillId: number; apiBaseUrl?: string }
@@ -22,14 +24,15 @@ type Props =
 export default function StuntLinks(props: Props) {
   const apiBaseUrl = props.apiBaseUrl ?? "/api";
   const { stunts, loading } = useStunts(apiBaseUrl);
-  const [subject, setSubject] = useState<{ name: string; element?: string } | null>(null);
+  const [subject, setSubject] = useState<{ name: string; element?: string; category?: string; tags: string[] } | null>(null);
   const id = props.kind === "skill" ? props.skillId : props.jutsuId;
 
   useEffect(() => {
     let cancelled = false;
-    fetch(`${apiBaseUrl}/${props.kind === "skill" ? "skills" : "jutsu"}/${id}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((row) => { if (!cancelled && row) setSubject({ name: row.name, element: row.element }); })
+    api(`${apiBaseUrl}/${props.kind === "skill" ? "skills" : "jutsu"}/${id}`)
+      .then((row) => { if (!cancelled && row) {
+        setSubject({ name: row.name, element: row.element, category: row.category, tags: parseTags(row.tagsJson) });
+      } })
       .catch(() => {});
     return () => { cancelled = true; };
   }, [apiBaseUrl, props.kind, id]);
@@ -37,8 +40,8 @@ export default function StuntLinks(props: Props) {
   const { requiredBy, unlockedBy, bonuses } = useMemo(() => {
     if (!subject) return { requiredBy: [] as StuntLink[], unlockedBy: [] as StuntLink[], bonuses: [] as StuntLink[] };
     const links = props.kind === "skill"
-      ? stuntsForSkill(subject.name, stunts)
-      : stuntsForJutsu(id, subject.element, stunts);
+      ? stuntsForSkill(subject.name, stunts, { category: subject.category, tags: subject.tags })
+      : stuntsForJutsu(id, subject.element, stunts, { name: subject.name, tags: subject.tags });
     return {
       requiredBy: links.filter((l) => l.kind === "requires" || l.kind === "combines"),
       unlockedBy: links.filter((l) => l.kind === "unlocks"),

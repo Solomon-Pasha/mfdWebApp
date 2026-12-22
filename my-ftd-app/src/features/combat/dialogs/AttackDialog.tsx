@@ -24,15 +24,17 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  ab, advRollMods, buffTotal, clampEffect, cpAt, defenceOptions, effectLevels, inRange, itemKey, itemName, moveReach, rangeAt, rangeText, refOf, weaponAt,
+  ab, advRollMods, buffTotal, clampEffect, cpAt, defenceOptions, inRange, itemKey, itemName, moveReach, rangeAt, rangeText, refOf, weaponAt,
   type AbilityItem,
 } from "../lib/abilities";
 import type {
   ActiveConstruct, AttackResult, CombatAspect, CombatEntity, CombatZone, EntityAbilities, RollDetail,
 } from "../lib/types";
 import AdvOptions from "../panels/AdvOptions";
+import DialogFrame, { EffectPicker, dialogStyles } from "./DialogFrame";
 import ConsequencePicker from "../panels/ConsequencePicker";
 import InvokePicker, { cyclePick, invokeOptions, invokeTotals, type InvokeOption, type InvokePicks, type InvokeRef } from "../panels/InvokePicker";
+import { signed } from "../../../shared/bonus/format";
 
 export interface AttackRequestBody {
   ability: { kind: "skill" | "jutsu"; name?: string; jutsuId?: number };
@@ -131,12 +133,6 @@ export default function AttackDialog({
       setDefKey(options.length ? itemKey(options[0].item) : UNDEFENDED);
   }, [defKey, options, targetAbilities]);
 
-  // Esc closes
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
 
   const isSelf = attacker.id === target.id;
   const range = rangeAt(p, effect);
@@ -207,204 +203,183 @@ export default function AttackDialog({
   }
 
   return (
-    <div style={d.backdrop} onPointerDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div style={d.dialog} role="dialog" aria-label={`${maneuver ? "Maneuver" : "Attack"} roll`}>
-        <div style={d.header}>
-          <span style={d.title}>
-            {maneuver ? "Maneuver" : "Attack"}: {attacker.name} → {target.name}
-          </span>
-          <button style={d.close} onClick={onClose} aria-label="Close">✕</button>
-        </div>
+    <DialogFrame title={<>{maneuver ? "Maneuver" : "Attack"}: {attacker.name} → {target.name}</>} label={`${maneuver ? "Maneuver" : "Attack"} roll`} onClose={onClose}>
 
-        <div style={d.abilityLine}>
-          <span style={d.abilityName}>{itemName(item)}</span>
-          <span style={d.muted}>
-            rolls {isJutsu ? `Lv ${p.rank}` : p.rank} · {p.attackKinds.join("/")} · {p.action}
-            {reflexive ? " · reflexive" : ""}
-          </span>
-          {atkBuff.parts.length > 0 && <span style={d.buffLine}>buffs: {atkBuff.parts.join(", ")}</span>}
-        </div>
+      <div style={d.abilityLine}>
+        <span style={d.abilityName}>{itemName(item)}</span>
+        <span style={d.muted}>
+          rolls {isJutsu ? `Lv ${p.rank}` : p.rank} · {p.attackKinds.join("/")} · {p.action}
+          {reflexive ? " · reflexive" : ""}
+        </span>
+        {atkBuff.parts.length > 0 && <span style={d.buffLine}>buffs: {atkBuff.parts.join(", ")}</span>}
+      </div>
 
-        <div style={{ ...d.check, color: rangeOk ? "#5CA88A" : "#D94A4A" }}>
-          {rangeOk ? "✓" : "✕"} {isSelf ? "Self" : `${distance} zone${distance === 1 ? "" : "s"} away`} — range: {rangeText(range)}
-        </div>
+      <div style={{ ...d.check, color: rangeOk ? "#5CA88A" : "#D94A4A" }}>
+        {rangeOk ? "✓" : "✕"} {isSelf ? "Self" : `${distance} zone${distance === 1 ? "" : "s"} away`} — range: {rangeText(range)}
+      </div>
 
-        {!result && (
-          <>
-            {isJutsu && (
-              <label style={d.label}>
-                Effect
-                <select style={d.select} value={effect} disabled={!!p.adv?.staticEffect}
-                  onChange={e => setEffect(parseInt(e.target.value))}>
-                  {effectLevels(p).map(lv => (
-                    <option key={lv} value={lv}>
-                      {lv} — {cpAt(p, lv, source)} CP{p.rangeByEffect?.length ? ` · ${rangeText(rangeAt(p, lv))}` : ""}
-                    </option>
-                  ))}
-                </select>
-                <span style={{ ...d.muted, color: chakraOk ? undefined : "#D94A4A" }}>
-                  {attacker.name} has {attacker.chakraCurrent} CP{chakraOk ? "" : " — not enough"}
-                </span>
-              </label>
+      {!result && (
+        <>
+          {isJutsu && (
+            <EffectPicker profile={p} effect={effect} onChange={setEffect} source={source} who={attacker} cost={cp} />
+          )}
+
+          <label style={d.label}>
+            {target.name} defends with
+            {targetAbilitiesError && <span style={d.error}>{targetAbilitiesError}</span>}
+            {!targetAbilities && !targetAbilitiesError && <span style={d.muted}>Loading…</span>}
+            {targetAbilities && (
+              <select style={d.select} value={defKey ?? ""} onChange={e => setDefKey(e.target.value)}>
+                {options.map(o => (
+                  <option key={itemKey(o.item)} value={itemKey(o.item)}>
+                    {itemName(o.item)} ({o.item.profile.rank}
+                    {target.isFullDefense ? ` +${ab(o.item.profile.rank)} full def.` : ""}
+                    {(() => { const b = buffTotal(target, o.item.profile); return b.total ? ` ${signed(b.total)} buffs` : ""; })()})
+                    {o.meleeExchange && !p.noCounter && !maneuver && !target.isFullDefense ? " — counterattacks" : ""}
+                    {o.item.kind === "jutsu" && o.item.profile.cpPerEffect.length ? ` — ${cpAt(o.item.profile, o.item.profile.minEffect ?? 1)} CP` : ""}
+                  </option>
+                ))}
+                <option value={UNDEFENDED}>Undefended (TN 0)</option>
+              </select>
             )}
-
-            <label style={d.label}>
-              {target.name} defends with
-              {targetAbilitiesError && <span style={d.error}>{targetAbilitiesError}</span>}
-              {!targetAbilities && !targetAbilitiesError && <span style={d.muted}>Loading…</span>}
-              {targetAbilities && (
-                <select style={d.select} value={defKey ?? ""} onChange={e => setDefKey(e.target.value)}>
-                  {options.map(o => (
-                    <option key={itemKey(o.item)} value={itemKey(o.item)}>
-                      {itemName(o.item)} ({o.item.profile.rank}
-                      {target.isFullDefense ? ` +${ab(o.item.profile.rank)} full def.` : ""}
-                      {(() => { const b = buffTotal(target, o.item.profile); return b.total ? ` ${b.total > 0 ? "+" : ""}${b.total} buffs` : ""; })()})
-                      {o.meleeExchange && !p.noCounter && !maneuver && !target.isFullDefense ? " — counterattacks" : ""}
-                      {o.item.kind === "jutsu" && o.item.profile.cpPerEffect.length ? ` — ${cpAt(o.item.profile, o.item.profile.minEffect ?? 1)} CP` : ""}
-                    </option>
-                  ))}
-                  <option value={UNDEFENDED}>Undefended (TN 0)</option>
-                </select>
-              )}
-              {targetAbilities && options.length === 0 && (
-                <span style={d.warn}>
-                  Nothing {target.name} has can be rolled against a {p.attackKinds.join("/")} attack.
-                </span>
-              )}
-              {defBuff && defBuff.parts.length > 0 && <span style={d.buffLine}>buffs: {defBuff.parts.join(", ")}</span>}
-              {defAdv && defAdv.parts.length > 0 && <span style={d.buffLine}>{defAdv.parts.join(", ")}</span>}
-              {counters && (
-                <span style={d.muted}>If {attacker.name} rolls lower, {target.name} counterattacks.</span>
-              )}
-            </label>
-
-            <InvokePicker
-              roller={attacker}
-              options={atkOptions}
-              picked={atkPicks}
-              rank={p.rank}
-              onToggle={toggle(setAtkPicks)}
-            />
-            {chosen && (
-              <InvokePicker
-                roller={target}
-                options={defOptions}
-                picked={defPicks}
-                rank={chosen.item.profile.rank}
-                onToggle={toggle(setDefPicks)}
-              />
-            )}
-            <ConsequencePicker roller={attacker} rank={p.rank} picked={atkConseq} onChange={setAtkConseq} />
-            {chosen && (
-              <ConsequencePicker roller={target} rank={chosen.item.profile.rank} picked={defConseq} onChange={setDefConseq} />
-            )}
-
-            <div style={d.grid}>
-              <label style={d.small}>
-                {attacker.name} mod
-                <input style={d.input} value={atkMod} onChange={e => setAtkMod(e.target.value)} inputMode="numeric" />
-              </label>
-              <label style={d.small}>
-                {target.name} mod
-                <input style={d.input} value={defMod} onChange={e => setDefMod(e.target.value)} inputMode="numeric" />
-              </label>
-              {!maneuver && (
-                <>
-                  <label style={d.small} title="Extra shifts on a hit. Weapon ratings don't stack — use the highest.">
-                    Weapon
-                    <input style={d.input} value={weapon} placeholder={String(defaultWeapon)}
-                      onChange={e => setWeapon(e.target.value)} inputMode="numeric" />
-                  </label>
-                  <label style={d.small} title="Pull punches: inflict at most this much stress.">
-                    Max stress
-                    <input style={d.input} value={cap} placeholder="—"
-                      onChange={e => setCap(e.target.value)} inputMode="numeric" />
-                  </label>
-                </>
-              )}
-            </div>
-
-            {isJutsu && (
-              <AdvOptions profile={p} effect={effect} reflexive={reflexive}
-                source={source} onSource={setSource} condition={condition} onCondition={setCondition} />
-            )}
-
-            {persistentUp && <span style={d.muted}>{p.name} is already up — no CP this time.</span>}
-            {barrier && (
+            {targetAbilities && options.length === 0 && (
               <span style={d.warn}>
-                {target.name} is inside {barrier.name}: the attack hits the barrier (TN {barrier.tn}, {barrier.boxes.filter(b => !b).length}/{barrier.boxes.length} boxes left), not {target.name}.
+                Nothing {target.name} has can be rolled against a {p.attackKinds.join("/")} attack.
               </span>
             )}
-            {pushDef && !maneuver && (
-              <label style={d.label}>
-                On a hit, push {target.name} to
-                <select style={d.input} value={pushTo} onChange={e => setPushTo(e.target.value)}>
-                  <option value="">— stay put —</option>
-                  {pushOptions.map(z => <option key={z.id} value={z.id}>{z.label}</option>)}
-                </select>
-              </label>
+            {defBuff && defBuff.parts.length > 0 && <span style={d.buffLine}>buffs: {defBuff.parts.join(", ")}</span>}
+            {defAdv && defAdv.parts.length > 0 && <span style={d.buffLine}>{defAdv.parts.join(", ")}</span>}
+            {counters && (
+              <span style={d.muted}>If {attacker.name} rolls lower, {target.name} counterattacks.</span>
             )}
+          </label>
 
-            {placesAspect && (
-              <label style={d.label}>
-                Aspect to place on {target.name}{!maneuver ? " if it hits (Creates Aspect)" : ""}
-                <input style={d.input} value={aspectText} placeholder={`e.g. "Temporarily Blind"`}
-                  onChange={e => setAspectText(e.target.value)} />
-                <span style={d.inline}>
-                  <input type="checkbox" checked={fragile} onChange={e => setFragile(e.target.checked)} />
-                  <span style={d.muted}>Fragile (gone at end of round)</span>
-                </span>
-              </label>
-            )}
-          </>
-        )}
+          <InvokePicker
+            roller={attacker}
+            options={atkOptions}
+            picked={atkPicks}
+            rank={p.rank}
+            onToggle={toggle(setAtkPicks)}
+          />
+          {chosen && (
+            <InvokePicker
+              roller={target}
+              options={defOptions}
+              picked={defPicks}
+              rank={chosen.item.profile.rank}
+              onToggle={toggle(setDefPicks)}
+            />
+          )}
+          <ConsequencePicker roller={attacker} rank={p.rank} picked={atkConseq} onChange={setAtkConseq} />
+          {chosen && (
+            <ConsequencePicker roller={target} rank={chosen.item.profile.rank} picked={defConseq} onChange={setDefConseq} />
+          )}
 
-        {error && <p style={d.error}>{error}</p>}
-
-        {result && (
-          <div style={d.result}>
-            <RollLine roll={result.attacker} who={attacker.name} />
-            {result.defender
-              ? <RollLine roll={result.defender} who={target.name} />
-              : <div style={d.rollLine}><span style={d.rollWho}>{target.name}</span><span>undefended — TN 0</span></div>}
-            <div style={{ ...d.outcome, color: result.hit ? "#E8C27A" : "#8CB4D9" }}>
-              {result.hit ? "Hit" : "Miss"} by {Math.abs(result.attacker.total - (result.defender?.total ?? 0))}
-              {" "}→ {result.shifts} shift{result.shifts === 1 ? "" : "s"}
-              {!result.maneuver && result.hit && result.weapon ? ` + Weapon:${result.weapon}` : ""}
-              {result.armorBlocked ? ` − ${result.armorName ?? "armor"} ${result.armorBlocked}` : ""}
-            </div>
-            <p style={d.summary}>{result.summary.split(". ").slice(1).join(". ") || result.summary}</p>
-            {result.barrier && <p style={d.summary}>Barrier: {result.barrier}</p>}
-            {result.pushedTo && <p style={d.summary}>{target.name} pushed to {result.pushedTo}.</p>}
-            {result.targetOverflow && (
-              <button style={d.secondary} onClick={() => onResolveStress(target.id)}>
-                Resolve {target.name}'s stress…
-              </button>
-            )}
-            {result.attackerOverflow && (
-              <button style={d.secondary} onClick={() => onResolveStress(attacker.id)}>
-                Resolve {attacker.name}'s stress…
-              </button>
+          <div style={d.grid}>
+            <label style={d.small}>
+              {attacker.name} mod
+              <input style={d.input} value={atkMod} onChange={e => setAtkMod(e.target.value)} inputMode="numeric" />
+            </label>
+            <label style={d.small}>
+              {target.name} mod
+              <input style={d.input} value={defMod} onChange={e => setDefMod(e.target.value)} inputMode="numeric" />
+            </label>
+            {!maneuver && (
+              <>
+                <label style={d.small} title="Extra shifts on a hit. Weapon ratings don't stack — use the highest.">
+                  Weapon
+                  <input style={d.input} value={weapon} placeholder={String(defaultWeapon)}
+                    onChange={e => setWeapon(e.target.value)} inputMode="numeric" />
+                </label>
+                <label style={d.small} title="Pull punches: inflict at most this much stress.">
+                  Max stress
+                  <input style={d.input} value={cap} placeholder="—"
+                    onChange={e => setCap(e.target.value)} inputMode="numeric" />
+                </label>
+              </>
             )}
           </div>
-        )}
 
-        <div style={d.footer}>
-          {!result ? (
-            <>
-              <span style={d.muted}>
-                {isJutsu ? `${cp} CP · ` : ""}1 {p.action}
+          {isJutsu && (
+            <AdvOptions profile={p} effect={effect} reflexive={reflexive}
+              source={source} onSource={setSource} condition={condition} onCondition={setCondition} />
+          )}
+
+          {persistentUp && <span style={d.muted}>{p.name} is already up — no CP this time.</span>}
+          {barrier && (
+            <span style={d.warn}>
+              {target.name} is inside {barrier.name}: the attack hits the barrier (TN {barrier.tn}, {barrier.boxes.filter(b => !b).length}/{barrier.boxes.length} boxes left), not {target.name}.
+            </span>
+          )}
+          {pushDef && !maneuver && (
+            <label style={d.label}>
+              On a hit, push {target.name} to
+              <select style={d.input} value={pushTo} onChange={e => setPushTo(e.target.value)}>
+                <option value="">— stay put —</option>
+                {pushOptions.map(z => <option key={z.id} value={z.id}>{z.label}</option>)}
+              </select>
+            </label>
+          )}
+
+          {placesAspect && (
+            <label style={d.label}>
+              Aspect to place on {target.name}{!maneuver ? " if it hits (Creates Aspect)" : ""}
+              <input style={d.input} value={aspectText} placeholder={`e.g. "Temporarily Blind"`}
+                onChange={e => setAspectText(e.target.value)} />
+              <span style={d.inline}>
+                <input type="checkbox" checked={fragile} onChange={e => setFragile(e.target.checked)} />
+                <span style={d.muted}>Fragile (gone at end of round)</span>
               </span>
-              <button style={{ ...d.primary, ...(canRoll ? {} : d.disabled) }} disabled={!canRoll} onClick={roll}>
-                {busy ? "Rolling…" : "Roll"}
-              </button>
-            </>
-          ) : (
-            <button style={d.primary} onClick={onClose}>Done</button>
+            </label>
+          )}
+        </>
+      )}
+
+      {error && <p style={d.error}>{error}</p>}
+
+      {result && (
+        <div style={d.result}>
+          <RollLine roll={result.attacker} who={attacker.name} />
+          {result.defender
+            ? <RollLine roll={result.defender} who={target.name} />
+            : <div style={d.rollLine}><span style={d.rollWho}>{target.name}</span><span>undefended — TN 0</span></div>}
+          <div style={{ ...d.outcome, color: result.hit ? "#E8C27A" : "#8CB4D9" }}>
+            {result.hit ? "Hit" : "Miss"} by {Math.abs(result.attacker.total - (result.defender?.total ?? 0))}
+            {" "}→ {result.shifts} shift{result.shifts === 1 ? "" : "s"}
+            {!result.maneuver && result.hit && result.weapon ? ` + Weapon:${result.weapon}` : ""}
+            {result.armorBlocked ? ` − ${result.armorName ?? "armor"} ${result.armorBlocked}` : ""}
+          </div>
+          <p style={d.summary}>{result.summary.split(". ").slice(1).join(". ") || result.summary}</p>
+          {result.barrier && <p style={d.summary}>Barrier: {result.barrier}</p>}
+          {result.pushedTo && <p style={d.summary}>{target.name} pushed to {result.pushedTo}.</p>}
+          {result.targetOverflow && (
+            <button style={d.secondary} onClick={() => onResolveStress(target.id)}>
+              Resolve {target.name}'s stress…
+            </button>
+          )}
+          {result.attackerOverflow && (
+            <button style={d.secondary} onClick={() => onResolveStress(attacker.id)}>
+              Resolve {attacker.name}'s stress…
+            </button>
           )}
         </div>
+      )}
+
+      <div style={d.footer}>
+        {!result ? (
+          <>
+            <span style={d.muted}>
+              {isJutsu ? `${cp} CP · ` : ""}1 {p.action}
+            </span>
+            <button style={{ ...d.primary, ...(canRoll ? {} : d.disabled) }} disabled={!canRoll} onClick={roll}>
+              {busy ? "Rolling…" : "Roll"}
+            </button>
+          </>
+        ) : (
+          <button style={d.primary} onClick={onClose}>Done</button>
+        )}
       </div>
-    </div>
+    </DialogFrame>
   );
 }
 
@@ -415,7 +390,7 @@ export function RollLine({ roll, who }: { roll: RollDetail; who: string }) {
         <span style={d.rollWho}>{who}</span>
         <span>
           {roll.name} {roll.rank} [{roll.dice.map(x => (x > 0 ? `+${x}` : `${x}`)).join(" ")}]
-          {roll.modifier ? ` ${roll.modifier > 0 ? "+" : ""}${roll.modifier}` : ""}
+          {roll.modifier ? ` ${signed(roll.modifier)}` : ""}
         </span>
         <b style={d.rollTotal}>{roll.total}</b>
       </div>
@@ -428,65 +403,5 @@ export function RollLine({ roll, who }: { roll: RollDetail; who: string }) {
   );
 }
 
-const mono = "'IBM Plex Mono', monospace";
-const cond = "'Barlow Condensed', sans-serif";
+const d = dialogStyles;
 
-const d: Record<string, React.CSSProperties> = {
-  backdrop: {
-    position: "fixed", inset: 0, background: "rgba(10, 10, 12, 0.45)", zIndex: 300,
-    display: "flex", alignItems: "center", justifyContent: "center",
-  },
-  dialog: {
-    width: "380px", maxWidth: "calc(100vw - 32px)", maxHeight: "86vh", overflowY: "auto",
-    display: "flex", flexDirection: "column", gap: "0.55rem",
-    background: "#1C1C22", border: "1px solid #3A3A40", borderRadius: "6px", padding: "0.9rem",
-    boxShadow: "0 12px 32px rgba(0,0,0,0.6)", fontFamily: "'IBM Plex Sans', sans-serif", color: "#E8E3D3",
-  },
-  header: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" },
-  title: { fontFamily: cond, fontSize: "19px" },
-  close: {
-    background: "transparent", border: "1px solid #3A3A40", borderRadius: "3px", color: "#8C8A7E",
-    cursor: "pointer", fontSize: "12px", padding: "2px 5px",
-  },
-  abilityLine: { display: "flex", flexDirection: "column" },
-  abilityName: { fontFamily: cond, fontSize: "16px", color: "#D9774A" },
-  buffLine: { fontFamily: mono, fontSize: "11px", color: "#5CA88A" },
-  check: { fontFamily: mono, fontSize: "11px" },
-  label: { display: "flex", flexDirection: "column", gap: "0.25rem", fontFamily: cond, fontSize: "13px", color: "#8C8A7E" },
-  small: { display: "flex", flexDirection: "column", gap: "0.2rem", fontFamily: cond, fontSize: "12px", color: "#8C8A7E" },
-  grid: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.4rem" },
-  select: {
-    background: "#15151A", border: "1px solid #3A3A40", borderRadius: "4px", color: "#E8E3D3",
-    fontSize: "13px", padding: "0.35rem 0.45rem",
-  },
-  input: {
-    background: "#15151A", border: "1px solid #3A3A40", borderRadius: "4px", color: "#E8E3D3",
-    fontSize: "13px", padding: "0.3rem 0.45rem", minWidth: 0,
-  },
-  inline: { display: "flex", alignItems: "center", gap: "0.35rem" },
-  muted: { fontFamily: mono, fontSize: "10px", color: "#5C5A50" },
-  warn: { fontSize: "12px", color: "#D9A44A" },
-  error: { fontSize: "12px", color: "#D4564E", margin: 0 },
-  result: {
-    display: "flex", flexDirection: "column", gap: "4px", padding: "8px",
-    border: "1px solid #3A3A40", borderRadius: "4px", background: "#18181D",
-  },
-  rollLine: { display: "flex", alignItems: "baseline", gap: "0.5rem", fontFamily: mono, fontSize: "11px", color: "#B8B3A3" },
-  rollWho: { fontFamily: cond, fontSize: "14px", color: "#E8E3D3", minWidth: "70px" },
-  invokeLine: { fontFamily: mono, fontSize: "10px", color: "#B08D57", paddingLeft: "78px" },
-  rollTotal: { marginLeft: "auto", fontSize: "14px", color: "#E8E3D3" },
-  outcome: { fontFamily: cond, fontSize: "17px" },
-  summary: { fontSize: "13px", margin: 0, color: "#E8E3D3" },
-  footer: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.75rem" },
-  primary: {
-    background: "#B08D57", color: "#15151A", border: "none", borderRadius: "4px",
-    padding: "0.5rem 1.1rem", fontFamily: cond, fontSize: "15px", cursor: "pointer", marginLeft: "auto",
-  },
-  secondary: {
-    background: "transparent", color: "#D94A4A", border: "1px solid #5A2420", borderRadius: "4px",
-    padding: "0.35rem 0.6rem", fontFamily: cond, fontSize: "14px", cursor: "pointer", alignSelf: "flex-start",
-  },
-  disabled: { opacity: 0.45, cursor: "default" },
-};
-
-export const attackDialogStyles = d;

@@ -16,14 +16,17 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  ab, buffTotal, clampEffect, cpAt, defenceOptions, effectLevels, inRange, itemKey, itemName,
+  ab, buffTotal, clampEffect, cpAt, defenceOptions, inRange, itemKey, itemName,
   rangeAt, rangeText, refOf, weaponAt, type AbilityItem,
 } from "../lib/abilities";
 import type { AreaAttackResult, CombatEntity, CombatSession, EntityAbilities } from "../lib/types";
 import AdvOptions from "../panels/AdvOptions";
 import ConsequencePicker from "../panels/ConsequencePicker";
 import InvokePicker, { cyclePick, invokeOptions, invokeTotals, type InvokeOption, type InvokePicks, type InvokeRef } from "../panels/InvokePicker";
-import { RollLine, attackDialogStyles as d } from "./AttackDialog";
+import { RollLine } from "./AttackDialog";
+import DialogFrame, { EffectPicker, dialogStyles } from "./DialogFrame";
+
+const d = dialogStyles;
 
 export interface AreaAttackBody {
   ability: { kind: "skill" | "jutsu"; name?: string; jutsuId?: number };
@@ -151,11 +154,6 @@ export default function AreaAttackDialog({
     return () => { cancelled = true; };
   }, [candidates, abilities, loadAbilities]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
 
   const optionsFor = (c: CombatEntity) => {
     const a = abilities[c.id];
@@ -237,183 +235,164 @@ export default function AreaAttackDialog({
     : `up to ${maxTargets} target${maxTargets === 1 ? "" : "s"} in range`;
 
   return (
-    <div style={d.backdrop} onPointerDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div style={{ ...d.dialog, width: "440px" }} role="dialog" aria-label="Area attack">
-        <div style={d.header}>
-          <span style={d.title}>Area {maneuver ? "maneuver" : "attack"}: {attacker.name}</span>
-          <button style={d.close} onClick={onClose} aria-label="Close">✕</button>
+    <DialogFrame title={<>Area {maneuver ? "maneuver" : "attack"}: {attacker.name}</>} label="Area attack" onClose={onClose} width="440px">
+
+      <div style={d.abilityLine}>
+        <span style={d.abilityName}>{itemName(item)}</span>
+        <span style={d.muted}>
+          rolls {isJutsu ? `Lv ${p.rank}` : p.rank} · {p.attackKinds.join("/")} · {p.action}
+          {reflexive ? " · reflexive" : ""} · hits {modeText}
+        </span>
+        {atkBuff.parts.length > 0 && <span style={d.buffLine}>buffs: {atkBuff.parts.join(", ")}</span>}
+      </div>
+
+      {area.mode === "zone" && (
+        <div style={{ ...d.check, color: zoneInRange ? "#5CA88A" : "#D94A4A" }}>
+          {zoneInRange ? "✓" : "✕"} {pickedZone?.label} — range: {rangeText(range)}
         </div>
+      )}
 
-        <div style={d.abilityLine}>
-          <span style={d.abilityName}>{itemName(item)}</span>
-          <span style={d.muted}>
-            rolls {isJutsu ? `Lv ${p.rank}` : p.rank} · {p.attackKinds.join("/")} · {p.action}
-            {reflexive ? " · reflexive" : ""} · hits {modeText}
-          </span>
-          {atkBuff.parts.length > 0 && <span style={d.buffLine}>buffs: {atkBuff.parts.join(", ")}</span>}
-        </div>
+      {!result && (
+        <>
+          {isJutsu && (
+            <EffectPicker profile={p} effect={effect} onChange={setEffect} source={source} who={attacker} />
+          )}
 
-        {area.mode === "zone" && (
-          <div style={{ ...d.check, color: zoneInRange ? "#5CA88A" : "#D94A4A" }}>
-            {zoneInRange ? "✓" : "✕"} {pickedZone?.label} — range: {rangeText(range)}
-          </div>
-        )}
-
-        {!result && (
-          <>
-            {isJutsu && (
-              <label style={d.label}>
-                Effect
-                <select style={d.select} value={effect} disabled={!!p.adv?.staticEffect}
-                  onChange={e => setEffect(parseInt(e.target.value))}>
-                  {effectLevels(p).map(lv => (
-                    <option key={lv} value={lv}>
-                      {lv} — {cpAt(p, lv, source)} CP{p.rangeByEffect?.length ? ` · ${rangeText(rangeAt(p, lv))}` : ""}
-                    </option>
-                  ))}
-                </select>
-                <span style={{ ...d.muted, color: chakraOk ? undefined : "#D94A4A" }}>
-                  {attacker.name} has {attacker.chakraCurrent} CP{chakraOk ? "" : " — not enough"}
-                </span>
-              </label>
-            )}
-
-            <div style={d.label}>
-              Caught in it {area.mode === "targets" ? `(${chosen.length}/${maxTargets})` : ""}
-              {candidates.length === 0 && <span style={d.warn}>No one there to hit.</span>}
-              {candidates.map(c => {
-                const opts = optionsFor(c);
-                const a = abilities[c.id];
-                const def = defenceFor(c);
-                return (
-                  <div key={c.id} style={a_.row}>
-                    <label style={a_.who}>
-                      <input type="checkbox" checked={picked.has(c.id)} disabled={locked && picked.has(c.id)}
-                        title={locked ? "Not Selective — everyone in the area is caught" : undefined}
-                        onChange={e => toggle(c.id, e.target.checked)} />
-                      {c.name}
-                    </label>
-                    {picked.has(c.id) && (
-                      <>
-                        {a === "error" ? <span style={d.error}>couldn't load</span>
-                          : !a ? <span style={d.muted}>loading…</span>
-                          : (
-                            <select style={{ ...d.select, flex: 1, minWidth: 0 }}
-                              value={def ? itemKey(def) : UNDEFENDED}
-                              onChange={e => setDefKeys(prev => ({ ...prev, [c.id]: e.target.value }))}>
-                              {opts.map(o => (
-                                <option key={itemKey(o.item)} value={itemKey(o.item)}>
-                                  {itemName(o.item)} ({o.item.profile.rank}
-                                  {c.isFullDefense ? ` +${ab(o.item.profile.rank)}` : ""})
-                                </option>
-                              ))}
-                              <option value={UNDEFENDED}>Undefended (TN 0)</option>
-                            </select>
-                          )}
-                        <input style={{ ...d.input, width: "48px" }} value={mods[c.id] ?? "0"} inputMode="numeric"
-                          title={`${c.name} modifier`}
-                          onChange={e => setMods(prev => ({ ...prev, [c.id]: e.target.value }))} />
-                      </>
-                    )}
-                    {picked.has(c.id) && def && (
-                      <div style={{ flexBasis: "100%" }}>
-                        <ConsequencePicker roller={c} rank={def.profile.rank} picked={conseq[c.id] ?? []}
-                          onChange={ids => setConseq(prev => ({ ...prev, [c.id]: ids }))} />
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-              {tooMany && <span style={d.warn}>{itemName(item)} hits at most {maxTargets} at Effect {effect}.</span>}
-              <span style={d.muted}>
-                Area attacks can't be counterattacked. Each target rolls its own defence.
-                {locked ? " Not Selective: everyone in the area is caught." : ""}
-                {area.excludeMelee ? " The user's melee partners are left out." : ""}
-              </span>
-            </div>
-
-            {primary && (
-              <InvokePicker roller={attacker} options={atkOptions} picked={atkPicks} rank={p.rank}
-                onToggle={o => setAtkPicks(prev => cyclePick(prev, o))} />
-            )}
-            <ConsequencePicker roller={attacker} rank={p.rank} picked={atkConseq} onChange={setAtkConseq} />
-
-            <div style={d.grid}>
-              <label style={d.small}>
-                {attacker.name} mod
-                <input style={d.input} value={atkMod} onChange={e => setAtkMod(e.target.value)} inputMode="numeric" />
-              </label>
-              {!maneuver && (
-                <>
-                  <label style={d.small}>
-                    Weapon
-                    <input style={d.input} value={weapon} placeholder={String(defaultWeapon)} onChange={e => setWeapon(e.target.value)} inputMode="numeric" />
-                  </label>
-                  <label style={d.small}>
-                    Stress cap
-                    <input style={d.input} value={cap} placeholder="—" onChange={e => setCap(e.target.value)} inputMode="numeric" />
-                  </label>
-                </>
-              )}
-            </div>
-
-            {isJutsu && (
-              <AdvOptions profile={p} effect={effect} reflexive={reflexive}
-                source={source} onSource={setSource} condition={condition} onCondition={setCondition} />
-            )}
-
-            {placesAspect && (
-              <div style={d.grid}>
-                <label style={{ ...d.small, gridColumn: "span 2" }}>
-                  Aspect
-                  <input style={d.input} value={aspectText} placeholder={itemName(item)} onChange={e => setAspectText(e.target.value)} />
-                </label>
-                <label style={d.inline}>
-                  <input type="checkbox" checked={fragile} onChange={e => setFragile(e.target.checked)} /> fragile
-                </label>
-              </div>
-            )}
-
-            {error && <span style={d.error}>{error}</span>}
-          </>
-        )}
-
-        {result && (
-          <div style={d.result}>
-            <RollLine roll={result.attacker} who={attacker.name} />
-            {result.targets.map(t => {
-              const ent = session.entities[t.targetId];
+          <div style={d.label}>
+            Caught in it {area.mode === "targets" ? `(${chosen.length}/${maxTargets})` : ""}
+            {candidates.length === 0 && <span style={d.warn}>No one there to hit.</span>}
+            {candidates.map(c => {
+              const opts = optionsFor(c);
+              const a = abilities[c.id];
+              const def = defenceFor(c);
               return (
-                <div key={t.targetId} style={a_.resultRow}>
-                  {t.defender
-                    ? <RollLine roll={t.defender} who={ent?.name ?? "?"} />
-                    : <div style={d.rollLine}><span style={d.rollWho}>{ent?.name}</span><span>undefended — TN 0</span></div>}
-                  <div style={{ ...d.muted, color: t.hit ? "#E8C27A" : "#8CB4D9" }}>{t.summary}</div>
-                  {t.targetOverflow && (
-                    <button style={d.secondary} onClick={() => onResolveStress(t.targetId)}>
-                      Resolve {ent?.name}'s stress…
-                    </button>
+                <div key={c.id} style={a_.row}>
+                  <label style={a_.who}>
+                    <input type="checkbox" checked={picked.has(c.id)} disabled={locked && picked.has(c.id)}
+                      title={locked ? "Not Selective — everyone in the area is caught" : undefined}
+                      onChange={e => toggle(c.id, e.target.checked)} />
+                    {c.name}
+                  </label>
+                  {picked.has(c.id) && (
+                    <>
+                      {a === "error" ? <span style={d.error}>couldn't load</span>
+                        : !a ? <span style={d.muted}>loading…</span>
+                        : (
+                          <select style={{ ...d.select, flex: 1, minWidth: 0 }}
+                            value={def ? itemKey(def) : UNDEFENDED}
+                            onChange={e => setDefKeys(prev => ({ ...prev, [c.id]: e.target.value }))}>
+                            {opts.map(o => (
+                              <option key={itemKey(o.item)} value={itemKey(o.item)}>
+                                {itemName(o.item)} ({o.item.profile.rank}
+                                {c.isFullDefense ? ` +${ab(o.item.profile.rank)}` : ""})
+                              </option>
+                            ))}
+                            <option value={UNDEFENDED}>Undefended (TN 0)</option>
+                          </select>
+                        )}
+                      <input style={{ ...d.input, width: "48px" }} value={mods[c.id] ?? "0"} inputMode="numeric"
+                        title={`${c.name} modifier`}
+                        onChange={e => setMods(prev => ({ ...prev, [c.id]: e.target.value }))} />
+                    </>
+                  )}
+                  {picked.has(c.id) && def && (
+                    <div style={{ flexBasis: "100%" }}>
+                      <ConsequencePicker roller={c} rank={def.profile.rank} picked={conseq[c.id] ?? []}
+                        onChange={ids => setConseq(prev => ({ ...prev, [c.id]: ids }))} />
+                    </div>
                   )}
                 </div>
               );
             })}
+            {tooMany && <span style={d.warn}>{itemName(item)} hits at most {maxTargets} at Effect {effect}.</span>}
+            <span style={d.muted}>
+              Area attacks can't be counterattacked. Each target rolls its own defence.
+              {locked ? " Not Selective: everyone in the area is caught." : ""}
+              {area.excludeMelee ? " The user's melee partners are left out." : ""}
+            </span>
           </div>
-        )}
 
-        <div style={d.footer}>
-          {!result ? (
-            <>
-              <span style={d.muted}>{isJutsu ? `${cp} CP · ` : ""}1 {p.action} · {chosen.length} target{chosen.length === 1 ? "" : "s"}</span>
-              <button style={{ ...d.primary, ...(canRoll ? {} : d.disabled) }} disabled={!canRoll} onClick={roll}>
-                {busy ? "Rolling…" : "Roll"}
-              </button>
-            </>
-          ) : (
-            <button style={d.primary} onClick={onClose}>Done</button>
+          {primary && (
+            <InvokePicker roller={attacker} options={atkOptions} picked={atkPicks} rank={p.rank}
+              onToggle={o => setAtkPicks(prev => cyclePick(prev, o))} />
           )}
+          <ConsequencePicker roller={attacker} rank={p.rank} picked={atkConseq} onChange={setAtkConseq} />
+
+          <div style={d.grid}>
+            <label style={d.small}>
+              {attacker.name} mod
+              <input style={d.input} value={atkMod} onChange={e => setAtkMod(e.target.value)} inputMode="numeric" />
+            </label>
+            {!maneuver && (
+              <>
+                <label style={d.small}>
+                  Weapon
+                  <input style={d.input} value={weapon} placeholder={String(defaultWeapon)} onChange={e => setWeapon(e.target.value)} inputMode="numeric" />
+                </label>
+                <label style={d.small}>
+                  Stress cap
+                  <input style={d.input} value={cap} placeholder="—" onChange={e => setCap(e.target.value)} inputMode="numeric" />
+                </label>
+              </>
+            )}
+          </div>
+
+          {isJutsu && (
+            <AdvOptions profile={p} effect={effect} reflexive={reflexive}
+              source={source} onSource={setSource} condition={condition} onCondition={setCondition} />
+          )}
+
+          {placesAspect && (
+            <div style={d.grid}>
+              <label style={{ ...d.small, gridColumn: "span 2" }}>
+                Aspect
+                <input style={d.input} value={aspectText} placeholder={itemName(item)} onChange={e => setAspectText(e.target.value)} />
+              </label>
+              <label style={d.inline}>
+                <input type="checkbox" checked={fragile} onChange={e => setFragile(e.target.checked)} /> fragile
+              </label>
+            </div>
+          )}
+
+          {error && <span style={d.error}>{error}</span>}
+        </>
+      )}
+
+      {result && (
+        <div style={d.result}>
+          <RollLine roll={result.attacker} who={attacker.name} />
+          {result.targets.map(t => {
+            const ent = session.entities[t.targetId];
+            return (
+              <div key={t.targetId} style={a_.resultRow}>
+                {t.defender
+                  ? <RollLine roll={t.defender} who={ent?.name ?? "?"} />
+                  : <div style={d.rollLine}><span style={d.rollWho}>{ent?.name}</span><span>undefended — TN 0</span></div>}
+                <div style={{ ...d.muted, color: t.hit ? "#E8C27A" : "#8CB4D9" }}>{t.summary}</div>
+                {t.targetOverflow && (
+                  <button style={d.secondary} onClick={() => onResolveStress(t.targetId)}>
+                    Resolve {ent?.name}'s stress…
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </div>
+      )}
+
+      <div style={d.footer}>
+        {!result ? (
+          <>
+            <span style={d.muted}>{isJutsu ? `${cp} CP · ` : ""}1 {p.action} · {chosen.length} target{chosen.length === 1 ? "" : "s"}</span>
+            <button style={{ ...d.primary, ...(canRoll ? {} : d.disabled) }} disabled={!canRoll} onClick={roll}>
+              {busy ? "Rolling…" : "Roll"}
+            </button>
+          </>
+        ) : (
+          <button style={d.primary} onClick={onClose}>Done</button>
+        )}
       </div>
-    </div>
+    </DialogFrame>
   );
 }
 

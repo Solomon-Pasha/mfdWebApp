@@ -14,6 +14,7 @@
 import { useState, useRef, useCallback } from "react";
 import type { ActiveConstruct, ActiveZoneEffect, CombatAspect, CombatEntity, CombatZone, CardinalDir, Severity, StressTrack, StressTrackKind } from "../lib/types";
 import { MAX_ENTITIES_PER_ZONE } from "../lib/types";
+import { bonusColour, signed } from "../../../shared/bonus/format";
 import { buffTargetText, buffValue, describeSkills } from "../lib/abilities";
 
 // ── useDraggable hook ─────────────────────────────────────────────────────────
@@ -271,7 +272,7 @@ export function ZonePanel({
               from {nameOf(e.casterId)} (Effect {e.effect}) · {e.zoneLabel}
               {e.borderAtLeast > 0 ? ` · borders ≥ ${e.borderAtLeast}` : ""}
               {e.borderAdd > 0 ? ` · borders +${e.borderAdd}` : ""}
-              {e.buffs.map(b => ` · ${b.bonus >= 0 ? "+" : "−"}${Math.abs(b.bonus)} ${b.element ?? describeSkills(b.skills)}`).join("")}
+              {e.buffs.map(b => ` · ${signed(b.bonus)} ${b.element ?? describeSkills(b.skills)}`).join("")}
               {e.hazardStress > 0 ? ` · ${e.hazardStress} stress / round` : ""}
               {e.hazardAttack != null ? ` · attacks at ${e.hazardAttack}${e.hazardDefence ? ` vs ${e.hazardDefence}` : ""} / round` : ""}
               {" · "}{untilText(e.expiresAfterRound, round)}
@@ -437,7 +438,7 @@ export function EntityDetails({ entity, round, nameOf, onRemoveBuff, onToggleAlt
           const v = buffValue(b, entity);
           return (
           <div key={b.id} style={p.buffRow}>
-            <span style={{ ...p.buffBonus, color: v < 0 ? "#D94A4A" : "#5CA88A" }}>{v >= 0 ? `+${v}` : `−${-v}`}</span>
+            <span style={{ ...p.buffBonus, color: bonusColour(v) }}>{signed(v)}</span>
             <span style={p.buffText}>
               {buffTargetText(b)}
               <span style={p.buffSub}>
@@ -448,7 +449,7 @@ export function EntityDetails({ entity, round, nameOf, onRemoveBuff, onToggleAlt
               {b.altBonus !== null && onToggleAlt && (
                 <label style={p.altToggle} title="GM: switch to the alternate value">
                   <input type="checkbox" checked={b.useAlt} onChange={e => onToggleAlt(b.id, e.target.checked)} />
-                  {b.altLabel ?? "alt"} ({b.altBonus >= 0 ? "+" : ""}{b.altBonus})
+                  {b.altLabel ?? "alt"} ({signed(b.altBonus)})
                 </label>
               )}
             </span>
@@ -486,7 +487,7 @@ export function EntityDetails({ entity, round, nameOf, onRemoveBuff, onToggleAlt
 
       {(entity.initiativeBonuses ?? []).length > 0 && (
         <p style={p.buffSub}>
-          Initiative: {entity.initiativeBonuses.map(b => `+${b.bonus} ${b.sourceName}`).join(", ")} (highest counts at start)
+          Initiative: {entity.initiativeBonuses.map(b => `${signed(b.bonus)} ${b.sourceName}`).join(", ")} (highest counts at start)
         </p>
       )}
 

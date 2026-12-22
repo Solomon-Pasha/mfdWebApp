@@ -18,13 +18,15 @@
 // unmet requirements warn; they never block.
 // ---------------------------------------------------------------------------
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useSkills } from "../../skills/lib/useSkills";
 import { MAX_SKILL_LEVEL } from "../../jutsu/lib/jutsuCalc";
 import {
   JUTSU_ELEMENTS, clampLevel, isBloodline, useStunts,
   type JutsuRequirement, type SkillRequirement, type StuntPrerequisites,
 } from "../lib/stunts";
+import { useApi } from "../../../shared/useApi";
+import { elementLabel } from "../../../shared/elements";
 
 interface Props {
   apiBaseUrl?: string;
@@ -59,10 +61,7 @@ export function cleanPrerequisites(p: StuntPrerequisites): StuntPrerequisites {
 export default function PrerequisitesEditor({ apiBaseUrl = "/api", value, onChange, excludeStuntId, excludeJutsuId }: Props) {
   const { skills } = useSkills(apiBaseUrl);
   const { stunts: registry } = useStunts(apiBaseUrl);
-  const [jutsuAll, setJutsu] = useState<JutsuOption[]>([]);
-  useEffect(() => {
-    fetch(`${apiBaseUrl}/jutsu`).then((r) => (r.ok ? r.json() : [])).then(setJutsu).catch(() => {});
-  }, [apiBaseUrl]);
+  const { data: jutsuAll } = useApi<JutsuOption[]>(`${apiBaseUrl}/jutsu`, []);
   const jutsu = jutsuAll.filter((j) => j.id !== excludeJutsuId);
 
   const skillNames = useMemo(() => skills.map((x) => x.name), [skills]);
@@ -151,7 +150,7 @@ export default function PrerequisitesEditor({ apiBaseUrl = "/api", value, onChan
                 <label style={f.field}>Element
                   <select style={f.input} value={r.element ?? "Any"} onChange={(e) => setJutsuReq(i, { element: e.target.value })}>
                     <option value="Any">Any one element (your choice)</option>
-                    {JUTSU_ELEMENTS.map((el) => <option key={el} value={el}>{el === "None" ? "Non-elemental" : el}</option>)}
+                    {JUTSU_ELEMENTS.map((el) => <option key={el} value={el}>{elementLabel(el)}</option>)}
                   </select>
                 </label>
               </>

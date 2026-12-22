@@ -28,6 +28,8 @@ import {
   type SkillCategory,
 } from "./skillData";
 import { parsePrerequisites } from "../../stunts/lib/stunts";
+import { api } from "../../../shared/api";
+import { parseTags } from "../../../shared/tags";
 
 export interface SkillsState {
   skills: SkillDefinition[];
@@ -47,6 +49,7 @@ interface ApiSkill {
   isCanonical: boolean;
   /** Requirements, stunt requirements shape ("{}" = none). */
   prerequisitesJson?: string | null;
+  tagsJson?: string | null;
 }
 
 function groupByCategory(skills: SkillDefinition[]): Record<SkillCategory, SkillDefinition[]> {
@@ -77,11 +80,7 @@ export function useSkills(apiBaseUrl = "/api", refreshKey = 0): SkillsState {
   useEffect(() => {
     let cancelled = false;
 
-    fetch(`${apiBaseUrl}/skills`)
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`Skills API responded with ${response.status}`);
-        return response.json() as Promise<ApiSkill[]>;
-      })
+    api<ApiSkill[]>(`${apiBaseUrl}/skills`)
       .then((apiSkills) => {
         if (cancelled) return;
 
@@ -100,6 +99,7 @@ export function useSkills(apiBaseUrl = "/api", refreshKey = 0): SkillsState {
             id: s.id,
             isCanonical: s.isCanonical,
             prerequisites: parsePrerequisites(s.prerequisitesJson),
+            tags: parseTags(s.tagsJson),
           }));
 
         setState({

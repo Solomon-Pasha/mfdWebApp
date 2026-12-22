@@ -12,11 +12,13 @@
 //   Zones:             full zones (16 units) are shown but can't be chosen.
 // ---------------------------------------------------------------------------
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   MAX_ENTITIES_PER_ZONE,
   type CharacterSummary, type CombatEntity, type CombatZone,
 } from "../lib/types";
+import { useApi } from "../../../shared/useApi";
+import DialogFrame from "./DialogFrame";
 
 interface AddCharacterDialogProps {
   zones: CombatZone[];
@@ -29,38 +31,13 @@ interface AddCharacterDialogProps {
 export default function AddCharacterDialog({
   zones, entities, defaultZoneId, onAdd, onClose,
 }: AddCharacterDialogProps) {
-  const [characters, setCharacters] = useState<CharacterSummary[]>([]);
-  const [loading, setLoading]       = useState(true);
-  const [loadError, setLoadError]   = useState<string | null>(null);
+  const { data: characters, loading, error: loadError } = useApi<CharacterSummary[]>("/api/characters", []);
   const [query, setQuery]           = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [zoneId, setZoneId]         = useState<string>(defaultZoneId ?? zones[0]?.id ?? "");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError]           = useState<string | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/characters", { credentials: "include" })
-      .then(async r => {
-        if (!r.ok) throw new Error(`Couldn't load characters (${r.status})`);
-        return r.json() as Promise<CharacterSummary[]>;
-      })
-      .then(data => { if (!cancelled) { setCharacters(data); setLoading(false); } })
-      .catch(err => {
-        if (!cancelled) {
-          setLoadError(err instanceof Error ? err.message : "Couldn't load characters.");
-          setLoading(false);
-        }
-      });
-    return () => { cancelled = true; };
-  }, []);
-
-  // Esc closes
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
 
   // How many times each character already appears in this combat
   const inCombat = useMemo(() => {
@@ -100,119 +77,88 @@ export default function AddCharacterDialog({
     a.position.y - b.position.y || a.position.x - b.position.x);
 
   return (
-    <div style={d.backdrop} onPointerDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div style={d.dialog} role="dialog" aria-label="Add character to combat">
-        <div style={d.header}>
-          <span style={d.title}>Add character</span>
-          <button style={d.close} onClick={onClose} aria-label="Close">✕</button>
-        </div>
+    <DialogFrame title="Add character" label="Add character to combat" onClose={onClose}>
 
-        <input
-          style={d.search}
-          placeholder="Search characters…"
-          value={query}
-          onChange={e => setQuery(e.target.value)}
-          autoFocus
-        />
+      <input
+        style={d.search}
+        placeholder="Search characters…"
+        value={query}
+        onChange={e => setQuery(e.target.value)}
+        autoFocus
+      />
 
-        <div style={d.list}>
-          {loading && <p style={d.muted}>Loading characters…</p>}
-          {loadError && <p style={d.error}>{loadError}</p>}
-          {!loading && !loadError && filtered.length === 0 && (
-            <p style={d.muted}>{characters.length === 0 ? "No characters exist yet." : "No matches."}</p>
-          )}
-          {filtered.map(c => {
-            const count     = inCombat[c.id] ?? 0;
-            const blocked   = !c.isNpc && count > 0;   // PCs only once
-            const isChosen  = c.id === selectedId;
+      <div style={d.list}>
+        {loading && <p style={d.muted}>Loading characters…</p>}
+        {loadError && <p style={d.error}>{loadError}</p>}
+        {!loading && !loadError && filtered.length === 0 && (
+          <p style={d.muted}>{characters.length === 0 ? "No characters exist yet." : "No matches."}</p>
+        )}
+        {filtered.map(c => {
+          const count     = inCombat[c.id] ?? 0;
+          const blocked   = !c.isNpc && count > 0;   // PCs only once
+          const isChosen  = c.id === selectedId;
+          return (
+            <button
+              key={c.id}
+              style={{
+                ...d.row,
+                ...(isChosen ? d.rowChosen : {}),
+                opacity: blocked ? 0.4 : 1,
+                cursor: blocked ? "not-allowed" : "pointer",
+              }}
+              onClick={() => !blocked && setSelectedId(c.id)}
+              disabled={blocked}
+              title={blocked ? `${c.name} is already in this combat` : undefined}
+            >
+              <span style={d.rowName}>{c.name}</span>
+              <span style={{ ...d.badge, ...(c.isNpc ? d.badgeNpc : d.badgePc) }}>
+                {c.isNpc ? "NPC" : "PC"}
+              </span>
+              {count > 0 && (
+                <span style={d.count}>{c.isNpc ? `×${count} in combat` : "in combat"}</span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      <label style={d.label}>
+        Place in
+        <select style={d.select} value={zoneId} onChange={e => setZoneId(e.target.value)}>
+          {sortedZones.map(z => {
+            const n = z.entityIds.length;
+            const full = n >= MAX_ENTITIES_PER_ZONE;
             return (
-              <button
-                key={c.id}
-                style={{
-                  ...d.row,
-                  ...(isChosen ? d.rowChosen : {}),
-                  opacity: blocked ? 0.4 : 1,
-                  cursor: blocked ? "not-allowed" : "pointer",
-                }}
-                onClick={() => !blocked && setSelectedId(c.id)}
-                disabled={blocked}
-                title={blocked ? `${c.name} is already in this combat` : undefined}
-              >
-                <span style={d.rowName}>{c.name}</span>
-                <span style={{ ...d.badge, ...(c.isNpc ? d.badgeNpc : d.badgePc) }}>
-                  {c.isNpc ? "NPC" : "PC"}
-                </span>
-                {count > 0 && (
-                  <span style={d.count}>{c.isNpc ? `×${count} in combat` : "in combat"}</span>
-                )}
-              </button>
+              <option key={z.id} value={z.id} disabled={full}>
+                {z.label} — {n}/{MAX_ENTITIES_PER_ZONE}{full ? " (full)" : ""}
+              </option>
             );
           })}
-        </div>
+        </select>
+      </label>
 
-        <label style={d.label}>
-          Place in
-          <select style={d.select} value={zoneId} onChange={e => setZoneId(e.target.value)}>
-            {sortedZones.map(z => {
-              const n = z.entityIds.length;
-              const full = n >= MAX_ENTITIES_PER_ZONE;
-              return (
-                <option key={z.id} value={z.id} disabled={full}>
-                  {z.label} — {n}/{MAX_ENTITIES_PER_ZONE}{full ? " (full)" : ""}
-                </option>
-              );
-            })}
-          </select>
-        </label>
+      {zoneFull && (
+        <p style={d.warn}>
+          ⚠ {targetZone!.label} already holds {MAX_ENTITIES_PER_ZONE} units. Choose another zone.
+        </p>
+      )}
+      {error && <p style={d.error}>{error}</p>}
 
-        {zoneFull && (
-          <p style={d.warn}>
-            ⚠ {targetZone!.label} already holds {MAX_ENTITIES_PER_ZONE} units. Choose another zone.
-          </p>
-        )}
-        {error && <p style={d.error}>{error}</p>}
-
-        <div style={d.footer}>
-          <span style={d.muted}>Initiative, stress and chakra are read from the sheet.</span>
-          <button
-            style={{ ...d.primary, ...(canAdd ? {} : d.disabled) }}
-            onClick={handleAdd}
-            disabled={!canAdd}
-          >
-            {submitting ? "Adding…" : "Add"}
-          </button>
-        </div>
+      <div style={d.footer}>
+        <span style={d.muted}>Initiative, stress and chakra are read from the sheet.</span>
+        <button
+          style={{ ...d.primary, ...(canAdd ? {} : d.disabled) }}
+          onClick={handleAdd}
+          disabled={!canAdd}
+        >
+          {submitting ? "Adding…" : "Add"}
+        </button>
       </div>
-    </div>
+    </DialogFrame>
   );
 }
 
 const d: Record<string, React.CSSProperties> = {
-  backdrop: {
-    position: "fixed",
-    inset: 0,
-    background: "rgba(10, 10, 12, 0.45)",
-    zIndex: 300,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  dialog: {
-    width: "360px",
-    maxHeight: "80vh",
-    display: "flex",
-    flexDirection: "column",
-    gap: "0.6rem",
-    background: "#1C1C22",
-    border: "1px solid #3A3A40",
-    borderRadius: "6px",
-    padding: "0.9rem",
-    boxShadow: "0 12px 32px rgba(0,0,0,0.6)",
-    fontFamily: "'IBM Plex Sans', sans-serif",
-  },
-  header: { display: "flex", alignItems: "center", justifyContent: "space-between" },
-  title: { fontFamily: "'Barlow Condensed', sans-serif", fontSize: "20px", color: "#E8E3D3" },
-  close: { background: "transparent", border: "none", color: "#5C5A50", cursor: "pointer", fontSize: "14px" },
   search: {
     background: "#15151A",
     border: "1px solid #3A3A40",

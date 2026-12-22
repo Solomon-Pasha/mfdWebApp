@@ -6,12 +6,15 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using FatedToDie.Data;
+using FatedToDie.Middleware;
 using FatedToDie.Models;
 
 namespace FatedToDie.Controllers;
 
 [ApiController]
 [Route("api/characters")]
+[ServiceFilter(typeof(RequireAuthFilter))]
+[ServiceFilter(typeof(CharacterAccessFilter), Order = 1)] // after the login check
 public sealed class CharactersController : ControllerBase
 {
     private readonly FatedToDieDbContext _db;
@@ -24,7 +27,9 @@ public sealed class CharactersController : ControllerBase
     /// <summary>
     /// GET /api/characters
     /// Returns a lightweight summary list — no skills/stress/etc. needed
-    /// for a list row. No per-player filtering yet.
+    /// for a list row. Lists everyone's characters, because
+    /// setting up a combat picks from all of them; CanOpen says which
+    /// sheets this player may open (owner, shared with them, or admin).
     /// </summary>
     [HttpGet]
     public async Task<IActionResult> GetAll(CancellationToken cancellationToken)
@@ -34,6 +39,10 @@ public sealed class CharactersController : ControllerBase
             .OrderBy(c => c.Name)
             .ToListAsync(cancellationToken);
 
+        var user = SessionMiddleware.GetUser(HttpContext)!;
+        var shared = (await _db.CharacterAccess.Where(a => a.PlayerId == user.Id)
+            .Select(a => a.CharacterId).ToListAsync(cancellationToken)).ToHashSet();
+
         var summaries = entities.Select(e => new CharacterSummary
         {
             Id = e.Id,
@@ -42,6 +51,7 @@ public sealed class CharactersController : ControllerBase
             IsNpc = e.IsNpc,
             UpdatedAt = e.UpdatedAt,
             ActiveBranch = e.ActiveBranch,
+            CanOpen = user.IsAdmin || e.OwnerId == user.Id || shared.Contains(e.Id),
         });
 
         return Ok(summaries);
@@ -78,8 +88,14 @@ public sealed class CharactersController : ControllerBase
         [FromBody] CreateCharacterRequest request,
         CancellationToken cancellationToken)
     {
+        var user = SessionMiddleware.GetUser(HttpContext)!;
+        if (request.OwnerId != user.Id && !user.IsAdmin)
+            return CharacterAccessRules.Refusal("You can only create characters for yourself.");
+
         if (string.IsNullOrWhiteSpace(request.Name))
             return BadRequest(new { message = "Character name is required." });
+
+        if (BadLevel(request.Skills) is { } badLevel) return badLevel;
 
         var skillNameToId = await ResolveSkillIds(request.Skills.Keys, cancellationToken);
         var unknownSkills = request.Skills.Keys.Except(skillNameToId.Keys).ToList();
@@ -105,6 +121,7 @@ public sealed class CharactersController : ControllerBase
         };
 
         ApplySkillsAndDerivedFields(character, request.Skills, request.IsCivilian);
+        character.TotalXp = await SkillXp(request.Skills, cancellationToken);
         ApplyCondition(character, request.PhysicalStressBoxes, request.MentalStressBoxes, request.CurrentChakra);
         ApplyAspects(character, request.Aspects);
         var stuntError = await ApplyStunts(character, request.Stunts, cancellationToken);
@@ -163,6 +180,8 @@ public sealed class CharactersController : ControllerBase
                 message = $"This sheet is now on branch '{entity.ActiveBranch}', not '{request.Branch}'. Reload before saving.",
             });
 
+        if (BadLevel(request.Skills) is { } badLevel) return badLevel;
+
         var skillNameToId = await ResolveSkillIds(request.Skills.Keys, cancellationToken);
         var unknownSkills = request.Skills.Keys.Except(skillNameToId.Keys).ToList();
         if (unknownSkills.Count > 0)
@@ -175,6 +194,7 @@ public sealed class CharactersController : ControllerBase
         character.UpdatedAt = DateTimeOffset.UtcNow;
 
         ApplySkillsAndDerivedFields(character, request.Skills, request.IsCivilian);
+        character.TotalXp = await SkillXp(request.Skills, cancellationToken);
         ApplyCondition(character, request.PhysicalStressBoxes, request.MentalStressBoxes, request.CurrentChakra);
         ApplyAspects(character, request.Aspects);
         var stuntError = await ApplyStunts(character, request.Stunts, cancellationToken);
@@ -212,6 +232,26 @@ public sealed class CharactersController : ControllerBase
             .ToDictionaryAsync(s => s.Name, s => s.Id, cancellationToken);
     }
 
+    /// <summary>XP spent on skills, using each skill's own multiplier from the registry
+    /// (custom skills included). Capped, since a multiplier can be any positive number.</summary>
+    private async Task<int> SkillXp(Dictionary<string, int> skills, CancellationToken cancellationToken)
+    {
+        var names = skills.Keys.ToList();
+        var costs = await _db.Skills.Where(s => names.Contains(s.Name))
+            .ToDictionaryAsync(s => s.Name, s => s.CostMultiplier, cancellationToken);
+        var total = skills.Sum(kv => Math.Round(
+            kv.Value * (kv.Value + 1) / 2.0 * costs.GetValueOrDefault(kv.Key, 1.0), MidpointRounding.AwayFromZero));
+        return (int)Math.Min(int.MaxValue, total);
+    }
+
+    /// <summary>Skill ranks run 0–120, as in the character creator.</summary>
+    private IActionResult? BadLevel(Dictionary<string, int> skills)
+    {
+        var bad = skills.Where(kv => kv.Value is < 0 or > Amounts.MaxLevel).Select(kv => kv.Key).ToList();
+        return bad.Count == 0 ? null
+            : BadRequest(new { message = $"Skill levels must be between 0 and {Amounts.MaxLevel}: {string.Join(", ", bad)}" });
+    }
+
     private static void ApplySkillsAndDerivedFields(
         Character character,
         Dictionary<string, int> skills,
@@ -220,7 +260,6 @@ public sealed class CharactersController : ControllerBase
         character.Skills = skills.ToDictionary(
             kv => kv.Key,
             kv => new SkillEntry { Skill = kv.Key, Rank = kv.Value });
-        character.TotalXp = skills.Sum(kv => Models.Skills.CumulativeCost(kv.Key, kv.Value));
 
         var physiqueRank = skills.GetValueOrDefault("Physique", 0);
         var resolveRank = skills.GetValueOrDefault("Resolve", 0);
@@ -371,6 +410,8 @@ public sealed record CharacterSummary
     public required DateTimeOffset UpdatedAt { get; init; }
     /// <summary>Branch whose head is the live (combat) sheet.</summary>
     public string ActiveBranch { get; init; } = "main";
+    /// <summary>The signed-in player may open and edit the sheet.</summary>
+    public bool CanOpen { get; init; }
 }
 
 public sealed record CreateCharacterRequest

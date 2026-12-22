@@ -31,7 +31,7 @@ public sealed class RollBreakdown
     private string? _diceText;
 
     public IReadOnlyList<RollTerm> Terms => _terms;
-    public int Total => _terms.Sum(t => t.Value);
+    public int Total => Amounts.Sum(_terms.Select(t => t.Value));
 
     /// <summary>The rolled skill / jutsu rank (always shown, first).</summary>
     public RollBreakdown Base(string name, int rank)
@@ -62,7 +62,7 @@ public sealed class RollBreakdown
     }
 
     /// <summary>Everything except the base rank and dice (the old single "Modifier").</summary>
-    public int ModifierTotal => _terms.Skip(1).Where(t => t.Label != "dice").Sum(t => t.Value);
+    public int ModifierTotal => Amounts.Sum(_terms.Skip(1).Where(t => t.Label != "dice").Select(t => t.Value));
 
     /// <summary>"20 (Taijutsu) + 4 (2AB; Wind Dragon Rush) − 5 (1.5AB; Consequences) = 19".</summary>
     public string Format()
@@ -73,7 +73,7 @@ public sealed class RollBreakdown
             int i = groups.FindIndex(g => g.Label == t.Label);
             if (i < 0) { groups.Add((t.Label, t.Value, t.AbK)); continue; }
             var g = groups[i];
-            groups[i] = (g.Label, g.Value + t.Value, g.AbK is double k && t.AbK is double tk ? k + tk : null);
+            groups[i] = (g.Label, Amounts.Sum(new[] { g.Value, t.Value }), g.AbK is double k && t.AbK is double tk ? k + tk : null);
         }
 
         var sb = new System.Text.StringBuilder();

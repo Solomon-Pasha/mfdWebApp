@@ -37,6 +37,7 @@ public enum JutsuElement
     Earth,
     Wind,
     Lightning,
+    Shadow,         // Nara clan techniques; appended last because the column stores the enum's number
 }
 
 public enum AllocationPolicy

@@ -87,6 +87,7 @@ import {
   type CombatSession, type CombatEntity, type CombatZone, type CardinalDir, type PanelKind,
   type EntityAbilities, type AttackResult, type AreaAttackResult,
 } from "../lib/types";
+import { api, errorText, noticeTone } from "../../../shared/api";
 
 // ── Grid movement settings ────────────────────────────────────────────────────
 
@@ -375,25 +376,13 @@ export default function CombatBoardPage() {
 
   const refreshSession = useCallback(async () => {
     if (!id) return;
-    const r = await fetch(`/api/combat/${id}`, { credentials: "include" });
-    if (r.ok) applySession(await r.json());
+    const data = await api(`/api/combat/${id}`).catch(() => null);
+    if (data) applySession(data);
   }, [id, applySession]);
 
   /** Calls a combat endpoint; throws with the server's message on failure. */
   const callCombat = useCallback(async (method: string, path: string, body?: unknown) => {
-    const r = await fetch(`/api/combat/${id}${path}`, {
-      method,
-      headers: body ? { "Content-Type": "application/json" } : undefined,
-      credentials: "include",
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    if (!r.ok) {
-      const b = await r.json().catch(() => null);
-      const err = new Error(b?.message ?? `Request failed (${r.status})`) as Error & { status?: number };
-      err.status = r.status;
-      throw err;
-    }
-    return r.json().catch(() => null);
+    return api(`/api/combat/${id}${path}`, { method, body, fallback: "Request failed." });
   }, [id]);
 
   const postCombat = useCallback(
@@ -406,8 +395,7 @@ export default function CombatBoardPage() {
     try {
       await postCombat(path, body);
     } catch (err) {
-      const status = (err as { status?: number }).status;
-      showNotice(err instanceof Error ? err.message : "Action failed.", status === 409 ? "warn" : "error");
+      showNotice(errorText(err, "Action failed."), noticeTone(err));
     } finally {
       await refreshSession();
       setMoveBusy(false);
@@ -419,7 +407,7 @@ export default function CombatBoardPage() {
     try {
       await callCombat("PUT", `/zones/${zoneId}/border`, { direction: dir, value });
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : "Couldn't change the border.");
+      showNotice(errorText(err, "Couldn't change the border."), noticeTone(err));
     } finally {
       await refreshSession();
     }
@@ -441,7 +429,7 @@ export default function CombatBoardPage() {
       try {
         await postCombat("/end");
       } catch (err) {
-        showNotice(err instanceof Error ? err.message : "Couldn't end the fight.");
+        showNotice(errorText(err, "Couldn't end the fight."), noticeTone(err));
         return;
       }
     }
@@ -454,7 +442,7 @@ export default function CombatBoardPage() {
     try {
       await postCombat(path);
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : "Action failed.");
+      showNotice(errorText(err, "Action failed."), noticeTone(err));
     } finally {
       await refreshSession();
       setTurnBusy(false);
@@ -481,14 +469,10 @@ export default function CombatBoardPage() {
 
   useEffect(() => {
     if (!id) return;
-    fetch(`/api/combat/${id}`, { credentials: "include" })
-      .then(async r => {
-        if (!r.ok) throw new Error(`Session not found (${r.status})`);
-        return r.json();
-      })
+    api(`/api/combat/${id}`, { fallback: "Session not found." })
       .then(data => { setSession(data); setLoading(false); })
       .catch(err => {
-        setError(err instanceof Error ? err.message : "Failed to load session.");
+        setError(errorText(err, "Failed to load session."));
         setLoading(false);
       });
   }, [id]);
@@ -513,9 +497,7 @@ export default function CombatBoardPage() {
   const loadAbilities = useCallback(async (entityId: string): Promise<EntityAbilities> => {
     const cached = abilityCache.current.get(entityId);
     if (cached) return cached;
-    const r = await fetch(`/api/combat/${id}/entities/${entityId}/abilities`, { credentials: "include" });
-    if (!r.ok) throw new Error(`Couldn't load skills (${r.status})`);
-    const data = await r.json() as EntityAbilities;
+    const data = await api<EntityAbilities>(`/api/combat/${id}/entities/${entityId}/abilities`, { fallback: "Couldn't load skills." });
     abilityCache.current.set(entityId, data);
     return data;
   }, [id]);
@@ -535,7 +517,7 @@ export default function CombatBoardPage() {
       .catch(err => {
         if (!cancelled) setAbilities({
           entityId: skillsEntityId, data: null, loading: false,
-          error: err instanceof Error ? err.message : "Couldn't load skills.",
+          error: errorText(err, "Couldn't load skills."),
         });
       });
     return () => { cancelled = true; };
@@ -703,7 +685,7 @@ export default function CombatBoardPage() {
       .catch(err => {
         if (!cancelled) setTargetAbilities({
           entityId: dialogTargetId, data: null,
-          error: err instanceof Error ? err.message : "Couldn't load the target's skills.",
+          error: errorText(err, "Couldn't load the target's skills."),
         });
       });
     return () => { cancelled = true; };
@@ -739,7 +721,7 @@ export default function CombatBoardPage() {
     try {
       await callCombat("PATCH", `/entities/${entityId}/buffs/${buffId}`, { useAlt });
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : "Couldn't change the buff.");
+      showNotice(errorText(err, "Couldn't change the buff."), noticeTone(err));
     } finally {
       await refreshSession();
     }
@@ -749,7 +731,7 @@ export default function CombatBoardPage() {
     try {
       await callCombat("DELETE", `/entities/${entityId}/armors/${armorId}`);
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : "Couldn't remove the armor.");
+      showNotice(errorText(err, "Couldn't remove the armor."), noticeTone(err));
     } finally {
       await refreshSession();
     }
@@ -760,8 +742,7 @@ export default function CombatBoardPage() {
     try {
       await callCombat(method, path, body);
     } catch (err) {
-      const status = (err as { status?: number }).status;
-      showNotice(err instanceof Error ? err.message : "Couldn't change it.", status === 409 ? "warn" : "error");
+      showNotice(errorText(err, "Couldn't change it."), noticeTone(err));
     } finally {
       await refreshSession();
     }
@@ -771,7 +752,7 @@ export default function CombatBoardPage() {
     try {
       await callCombat("DELETE", `/entities/${entityId}/buffs/${buffId}`);
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : "Couldn't remove the buff.");
+      showNotice(errorText(err, "Couldn't remove the buff."), noticeTone(err));
     } finally {
       await refreshSession();
     }
@@ -1161,24 +1142,11 @@ export default function CombatBoardPage() {
         cancelMove();
 
         try {
-          const r = await fetch(`/api/combat/${initial!.id}/entities/${entityId}/move`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            credentials: "include",
-            body: JSON.stringify({ zoneId: toZone.id, force }),
+          await api(`/api/combat/${initial!.id}/entities/${entityId}/move`, {
+            body: { zoneId: toZone.id, force }, fallback: "Move failed.",
           });
-          if (!r.ok) {
-            const body = await r.json().catch(() => null);
-            const err = new Error(body?.message ?? `Move failed (${r.status})`) as Error & { status?: number };
-            err.status = r.status;
-            throw err;
-          }
         } catch (err) {
-          const status = (err as { status?: number }).status;
-          showNotice(
-            err instanceof Error ? err.message : "Move failed.",
-            status === 409 ? "warn" : "error",   // 409 = full / budget / turn / route
-          );
+          showNotice(errorText(err, "Move failed."), noticeTone(err)); // 409 = full / budget / turn / route
         } finally {
           // Re-sync with the server either way (also picks up broken melee)
           await refreshSession();

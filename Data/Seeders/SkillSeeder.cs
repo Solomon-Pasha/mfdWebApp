@@ -83,7 +83,7 @@ public static class SkillSeeder
             ["role:Combat", "role:Defensive", "atk:Melee", "def:Melee", "range:Melee", "weapon:1", "trait:Counter"]),
 
         // Physical
-        new("Athletics",      "physical",  1.0,  false, "Running, jumping, climbing, acrobatic movement.",
+        new("Athletics",      "combat",    1.0,  false, "Running, jumping, climbing, acrobatic movement.",
             ["role:Movement", "role:Defensive", "def:Melee", "def:Ranged", "def:Area"]),
         new("Physique",       "physical",  1.0,  false, "Raw toughness and physical resilience. Sets physical stress track size.",
             ["role:Utility"]),
@@ -109,13 +109,13 @@ public static class SkillSeeder
             ["role:Defensive", "def:Mental", "def:Threaten", "def:TakeCharge"]),
 
         // Knowledge
-        new("Cracking",          "knowledge", 1.0,  false, "Bypassing locks, traps, and security measures.",
+        new("Cracking",          "physical",  1.0,  false, "Bypassing locks, traps, and security measures.",
             ["role:Utility"]),
         new("Cryptography",      "knowledge", 1.0,  false, "Codes, ciphers, and hidden messages.",
             ["role:Utility"]),
-        new("Craftsmanship",     "knowledge", 1.0,  true,  "A chosen craft or trade. Requires a specialization, e.g. Craftsmanship (Calligraphy).",
+        new("Craftsmanship",     "physical",  1.0,  true,  "A chosen craft or trade. Requires a specialization, e.g. Craftsmanship (Calligraphy).",
             ["role:Utility"]),
-        new("Examination",       "knowledge", 1.0,  false, "Careful investigation and forensic observation.",
+        new("Examination",       "physical",  1.0,  false, "Careful investigation and forensic observation.",
             ["role:Utility"]),
         new("Medical Knowledge", "knowledge", 1.0,  false, "Diagnosis, treatment, and anatomy.",
             ["role:Utility"]),

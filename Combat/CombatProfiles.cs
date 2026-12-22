@@ -103,8 +103,9 @@ public sealed record AbilityProfile
     /// <summary>Action spent to use it.</summary>
     public ActionKind Action { get; init; } = ActionKind.Standard;
 
-    /// <summary>Passive stunt bonus to rolls of this skill (StuntBonusCalc in
-    /// Models/Stunts.cs); added as its own roll line, AB unchanged.</summary>
+    /// <summary>Passive stunt bonus to rolls of this skill or jutsu
+    /// (StuntBonusCalc in Models/Stunts.cs); added as its own roll line, AB
+    /// unchanged.</summary>
     public int StuntBonus { get; init; }
     /// <summary>Log label for it, e.g. "Chūnin Combat Training".</summary>
     public string? StuntLabel { get; init; }
@@ -192,10 +193,10 @@ public sealed record AbilityProfile
     /// <summary>Durability of the object the jutsu makes at this Effect
     /// (stress boxes; TN 10 per point). Formulas use the caster's jutsu
     /// level (<see cref="Rank"/>) for level / AB.</summary>
-    public int DurabilityAt(int effect) => Math.Max(1,
+    public int DurabilityAt(int effect) => Math.Clamp(
         DurabilityFormula is { } f ? f.Eval(effect, Rank)
         : DurabilityByEffect is { Length: > 0 } d ? d[Index(effect, d.Length)]
-        : Durability);
+        : Durability, 1, Amounts.MaxDurability);
 
     /// <summary>The Effect actually cast: within MinEffect … MaxEffect, and
     /// always the highest for Static Effect jutsu.</summary>
@@ -240,8 +241,8 @@ public static class CombatProfiles
         AttackKind.Genjutsu, AttackKind.Ambush,
     };
 
-    /// <summary>Aspect Bonus for a rank: +1 per 10 levels, starting at 1.</summary>
-    public static int Ab(int rank) => 1 + Math.Max(0, rank) / 10;
+    /// <summary>Aspect Bonus for a rank: +1 per 10 levels, starting at 1 (Models/Skills.cs).</summary>
+    public static int Ab(int rank) => FatedToDie.Models.Skills.AspectBonusForRank(rank);
 
     /// <summary>Rules: 3 points of difference = 1 shift, rounding up, and a
     /// difference of 0–3 is still 1 shift.</summary>

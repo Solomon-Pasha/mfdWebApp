@@ -35,6 +35,7 @@
 // ---------------------------------------------------------------------------
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace FatedToDie.Combat;
 
@@ -58,7 +59,7 @@ public sealed record EffectFormula
             "armor" => 0, // linked to the live armor rating; see ActiveBuff
             _       => K * effect,
         };
-        return Round == "down" ? (int)Math.Floor(v) : (int)Math.Ceiling(v - 1e-9);
+        return Amounts.Clamp(Round == "down" ? Math.Floor(v) : Math.Ceiling(v - 1e-9));
     }
 
     /// <summary>Signed AB multiple for the roll log when this is k×AB; else null.</summary>
@@ -222,8 +223,9 @@ public sealed record CombatEffectsSpec
         if (string.IsNullOrWhiteSpace(featuresJson)) return null;
         try
         {
-            using var doc = JsonDocument.Parse(featuresJson);
-            var root = doc.RootElement;
+            // Nulls dropped first, so "buffs": null reads as no buffs
+            if (JsonNulls.Strip(JsonNode.Parse(featuresJson)) is not JsonObject features) return null;
+            var root = features.Deserialize<JsonElement>();
             CombatEffectsSpec? spec = null;
             if (root.TryGetProperty("effects", out var fx) && fx.ValueKind == JsonValueKind.Object)
                 spec = fx.Deserialize<CombatEffectsSpec>(Lenient);
@@ -244,7 +246,7 @@ public sealed record CombatEffectsSpec
             }
             return spec is { Any: true } ? spec : null;
         }
-        catch (JsonException) { return null; }
+        catch (Exception e) when (e is JsonException or ArgumentException) { return null; } // ArgumentException: repeated key
     }
 }
 

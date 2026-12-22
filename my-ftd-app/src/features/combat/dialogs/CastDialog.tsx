@@ -21,14 +21,16 @@
 // answers 409 when it refuses.
 // ---------------------------------------------------------------------------
 
+import { signed } from "../../../shared/bonus/format";
 import { useState } from "react";
 import {
-  buffRounds, buffTargetText, clampEffect, cpAt, describeFormula, describeSkills, effectLevels,
+  buffRounds, buffTargetText, clampEffect, cpAt, describeFormula, describeSkills,
   evalFormula, inRange, rangeAt, rangeText, type AbilityItem,
 } from "../lib/abilities";
 import type { CombatEntity, CombatZone } from "../lib/types";
 import { durabilityAt, moveReach } from "../lib/abilities";
 import AdvOptions from "../panels/AdvOptions";
+import DialogFrame, { EffectPicker, dialogStyles } from "./DialogFrame";
 
 export interface CastBody {
   jutsuId: number;
@@ -69,7 +71,6 @@ interface CastDialogProps {
   onClose: () => void;
 }
 
-const sign = (v: number) => (v >= 0 ? `+${v}` : `−${Math.abs(v)}`);
 
 export default function CastDialog({
   caster, target, item, distance, reflexive, round, setup, zoneMates, targetZoneUnits, onCast, onClose,
@@ -124,9 +125,9 @@ export default function CastDialog({
     const v = b.formula.kind === "armor"
       ? Math.ceil(armorRating * (b.formula.k || 1)) * (b.negative ? -1 : 1)
       : (b.negative ? -1 : 1) * Math.abs(evalFormula(b.formula, eff, level));
-    let line = `${sign(v)} to ${buffTargetText(b)} for ${who}`;
+    let line = `${signed(v)} to ${buffTargetText(b)} for ${who}`;
     if (b.formula.kind === "armor") line += " (follows the armor)";
-    if (b.alt) line += ` — ${sign((b.negative ? -1 : 1) * Math.abs(evalFormula(b.alt, eff, level)))} ${b.altLabel ?? "alt"} (GM toggle)`;
+    if (b.alt) line += ` — ${signed((b.negative ? -1 : 1) * Math.abs(evalFormula(b.alt, eff, level)))} ${b.altLabel ?? "alt"} (GM toggle)`;
     lines.push(line);
   }
   if (fx.powerUp) {
@@ -145,7 +146,7 @@ export default function CastDialog({
       `${fx.armor.energy ? ", also vs energy" : ""}`);
   // Skill Bonus / Penalty rows aimed at the user (server: ApplyCasterBuffs)
   for (const b of p.adv?.casterBuffs ?? [])
-    lines.push(`${sign((b.negative ? -1 : 1) * Math.abs(evalFormula(b.formula, eff, level)))} to ${buffTargetText(b)} for ${caster.name} (using it)`);
+    lines.push(`${signed((b.negative ? -1 : 1) * Math.abs(evalFormula(b.formula, eff, level)))} to ${buffTargetText(b)} for ${caster.name} (using it)`);
   if (fx.armor && p.adv?.breaksPainfully)
     lines.push(`If the armor breaks, ${caster.name} takes ${eff} physical stress (Breaks Painfully)`);
   if (zdef && covered.length) {
@@ -157,7 +158,7 @@ export default function CastDialog({
       lines.push(`Borders into / out of ${where} ${zdef.borderMode === "add" ? `+${b}` : `at least ${b}`}`);
     }
     for (const b of zdef.buffs)
-      lines.push(`${sign((b.negative ? -1 : 1) * Math.abs(evalFormula(b.formula, eff, level)))} to ${buffTargetText(b)} for everyone inside${zdef.sparesCaster ? ` but ${caster.name}` : ""}`);
+      lines.push(`${signed((b.negative ? -1 : 1) * Math.abs(evalFormula(b.formula, eff, level)))} to ${buffTargetText(b)} for everyone inside${zdef.sparesCaster ? ` but ${caster.name}` : ""}`);
     if (zdef.hazardStress) lines.push(`${evalFormula(zdef.hazardStress, eff, level)} physical stress to everyone inside at the end of each round (ignores armor)`);
     if (zdef.hazardAttack) lines.push(`Attacks everyone inside at the end of each round at ${level + evalFormula(zdef.hazardAttack, eff, level)}${zdef.hazardDefence ? ` vs ${zdef.hazardDefence}` : ""}`);
   }
@@ -171,7 +172,7 @@ export default function CastDialog({
     lines.push(`${caster.name} moves to ${destination.label}${reachOk ? "" : " — out of reach at this Effect"}`);
   if (fx.initiative)
     lines.push(setup
-      ? `${sign(evalFormula(fx.initiative, eff, level))} initiative for ${tName}`
+      ? `${signed(evalFormula(fx.initiative, eff, level))} initiative for ${tName}`
       : "No initiative bonus — the order is already set");
 
   const sharable = fx.powerUp?.share === "zone" ? zoneMates.filter(u => u.id !== target.id && !u.isTakenOut) : [];
@@ -195,157 +196,118 @@ export default function CastDialog({
   }
 
   return (
-    <div style={d.backdrop} onPointerDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div style={d.dialog} role="dialog" aria-label="Cast jutsu">
-        <div style={d.header}>
-          <span style={d.title}>Cast: {caster.name} → {isSelf ? "self" : target.name}</span>
-          <button style={d.close} onClick={onClose} aria-label="Close">✕</button>
-        </div>
+    <DialogFrame title={<>Cast: {caster.name} → {isSelf ? "self" : target.name}</>} label="Cast jutsu" onClose={onClose}>
 
-        <div style={d.col}>
-          <span style={d.name}>{item.jutsu.name}</span>
-          <span style={d.muted}>
-            Lv {p.rank} · {setup ? "before combat — no action" : p.action}{reflexive && !setup ? " · reflexive" : ""}
-          </span>
-        </div>
+      <div style={d.col}>
+        <span style={d.name}>{item.jutsu.name}</span>
+        <span style={d.muted}>
+          Lv {p.rank} · {setup ? "before combat — no action" : p.action}{reflexive && !setup ? " · reflexive" : ""}
+        </span>
+      </div>
 
-        {!buffsSet && (
-          <span style={d.warn}>A buff on this jutsu has no skill or element — set it in the jutsu editor.</span>
-        )}
+      {!buffsSet && (
+        <span style={d.warn}>A buff on this jutsu has no skill or element — set it in the jutsu editor.</span>
+      )}
 
-        <div style={{ ...d.check, color: rangeOk ? "#5CA88A" : "#D94A4A" }}>
-          {rangeOk ? "✓" : "✕"} {isSelf ? "Self" : `${distance} zone${distance === 1 ? "" : "s"} away`} — range: {rangeText(range)}
-        </div>
+      <div style={{ ...d.check, color: rangeOk ? "#5CA88A" : "#D94A4A" }}>
+        {rangeOk ? "✓" : "✕"} {isSelf ? "Self" : `${distance} zone${distance === 1 ? "" : "s"} away`} — range: {rangeText(range)}
+      </div>
 
-        {!done && (
-          <>
-            <label style={d.label}>
-              Effect
-              <select style={d.select} value={eff} disabled={!!p.adv?.staticEffect}
-                onChange={e => setEffect(parseInt(e.target.value))}>
-                {effectLevels(p).map(lv => (
-                  <option key={lv} value={lv}>{lv} — {cpAt(p, lv, source)} CP</option>
-                ))}
-              </select>
-              <span style={{ ...d.muted, color: chakraOk ? undefined : "#D94A4A" }}>
-                {caster.name} has {caster.chakraCurrent} CP{chakraOk ? "" : " — not enough"}
-              </span>
-            </label>
+      {!done && (
+        <>
+          <EffectPicker profile={p} effect={eff} onChange={setEffect} source={source} who={caster} />
 
-            <AdvOptions profile={p} effect={eff} reflexive={reflexive && !setup}
-              source={source} onSource={setSource} />
+          <AdvOptions profile={p} effect={eff} reflexive={reflexive && !setup}
+            source={source} onSource={setSource} />
 
-            {zdef && pickedZone && (
-              <div style={d.label}>
-                Zones covered ({covered.length}/{maxZones})
-                <span style={d.muted}>{covered.map(z => z.label).join(", ")}</span>
-                {extraCandidates.length > 0 && covered.length < maxZones && extraCandidates.map(z => (
-                  <label key={z.id} style={d.ally}>
-                    <input type="checkbox" checked={false} onChange={() => setExtraZones(prev => [...prev, z.id])} />
-                    add {z.label}
-                  </label>
-                ))}
-                {extraZones.length > 0 && (
-                  <button style={d.secondary} onClick={() => setExtraZones([])}>only {pickedZone.label}</button>
-                )}
-              </div>
-            )}
-
-            {sharable.length > 0 && (
-              <div style={d.label}>
-                Share “{fx.powerUp!.aspect || item.jutsu.name}” with
-                {sharable.map(u => (
-                  <label key={u.id} style={d.ally}>
-                    <input
-                      type="checkbox"
-                      checked={allies.has(u.id)}
-                      onChange={e => setAllies(prev => {
-                        const next = new Set(prev);
-                        if (e.target.checked) next.add(u.id); else next.delete(u.id);
-                        return next;
-                      })}
-                    />
-                    {u.name}
-                  </label>
-                ))}
-              </div>
-            )}
-
-            <div style={d.summary}>
-              {lines.map((l, i) => <div key={i}>• {l}</div>)}
-              <div style={d.muted}>Until {until}.{replaces ? " Replaces this jutsu's current effects on the target." : ""}</div>
-              {fx.buffs.length > 0 && <div style={d.muted}>Only the strongest buff counts on a roll; every debuff does.</div>}
-              {fx.buffs.some(b => b.formula.kind !== "effect") && (
-                <div style={d.muted}>{fx.buffs.map(b => `${buffTargetText(b)}: ${describeFormula(b.formula)}`).join(" · ")}</div>
+          {zdef && pickedZone && (
+            <div style={d.label}>
+              Zones covered ({covered.length}/{maxZones})
+              <span style={d.muted}>{covered.map(z => z.label).join(", ")}</span>
+              {extraCandidates.length > 0 && covered.length < maxZones && extraCandidates.map(z => (
+                <label key={z.id} style={d.ally}>
+                  <input type="checkbox" checked={false} onChange={() => setExtraZones(prev => [...prev, z.id])} />
+                  add {z.label}
+                </label>
+              ))}
+              {extraZones.length > 0 && (
+                <button style={d.secondary} onClick={() => setExtraZones([])}>only {pickedZone.label}</button>
               )}
             </div>
+          )}
 
-            {error && <span style={d.error}>{error}</span>}
+          {sharable.length > 0 && (
+            <div style={d.label}>
+              Share “{fx.powerUp!.aspect || item.jutsu.name}” with
+              {sharable.map(u => (
+                <label key={u.id} style={d.ally}>
+                  <input
+                    type="checkbox"
+                    checked={allies.has(u.id)}
+                    onChange={e => setAllies(prev => {
+                      const next = new Set(prev);
+                      if (e.target.checked) next.add(u.id); else next.delete(u.id);
+                      return next;
+                    })}
+                  />
+                  {u.name}
+                </label>
+              ))}
+            </div>
+          )}
 
-            <div style={d.buttons}>
-              <button style={d.secondary} onClick={onClose}>Cancel</button>
-              <button
-                style={{ ...d.primary, opacity: !busy && rangeOk && chakraOk && buffsSet && reachOk ? 1 : 0.45 }}
-                disabled={busy || !rangeOk || !chakraOk || !buffsSet || !reachOk}
-                onClick={cast}
-              >
-                {busy ? "Casting…" : `Cast (${cp} CP)`}
-              </button>
-            </div>
-          </>
-        )}
+          <div style={d.summary}>
+            {lines.map((l, i) => <div key={i}>• {l}</div>)}
+            <div style={d.muted}>Until {until}.{replaces ? " Replaces this jutsu's current effects on the target." : ""}</div>
+            {fx.buffs.length > 0 && <div style={d.muted}>Only the strongest buff counts on a roll; every debuff does.</div>}
+            {fx.buffs.some(b => b.formula.kind !== "effect") && (
+              <div style={d.muted}>{fx.buffs.map(b => `${buffTargetText(b)}: ${describeFormula(b.formula)}`).join(" · ")}</div>
+            )}
+          </div>
 
-        {done && (
-          <>
-            <div style={d.summary}>
-              {item.jutsu.name} is up until {until}.
-              {lines.map((l, i) => <div key={i}>• {l}</div>)}
-            </div>
-            <div style={d.buttons}>
-              <button style={d.primary} onClick={onClose}>Done</button>
-            </div>
-          </>
-        )}
-      </div>
-    </div>
+          {error && <span style={d.error}>{error}</span>}
+
+          <div style={d.buttons}>
+            <button style={d.secondary} onClick={onClose}>Cancel</button>
+            <button
+              style={{ ...d.primary, opacity: !busy && rangeOk && chakraOk && buffsSet && reachOk ? 1 : 0.45 }}
+              disabled={busy || !rangeOk || !chakraOk || !buffsSet || !reachOk}
+              onClick={cast}
+            >
+              {busy ? "Casting…" : `Cast (${cp} CP)`}
+            </button>
+          </div>
+        </>
+      )}
+
+      {done && (
+        <>
+          <div style={d.summary}>
+            {item.jutsu.name} is up until {until}.
+            {lines.map((l, i) => <div key={i}>• {l}</div>)}
+          </div>
+          <div style={d.buttons}>
+            <button style={d.primary} onClick={onClose}>Done</button>
+          </div>
+        </>
+      )}
+    </DialogFrame>
   );
 }
 
-const mono = "'IBM Plex Mono', monospace";
 const cond = "'Barlow Condensed', sans-serif";
 
+/** Cast-only styles on top of the shared dialog styles. */
 const d: Record<string, React.CSSProperties> = {
-  backdrop: {
-    position: "fixed", inset: 0, background: "rgba(10, 10, 12, 0.45)", zIndex: 300,
-    display: "flex", alignItems: "center", justifyContent: "center",
-  },
-  dialog: {
-    width: "360px", maxWidth: "calc(100vw - 32px)", maxHeight: "86vh", overflowY: "auto",
-    display: "flex", flexDirection: "column", gap: "0.55rem",
-    background: "#1C1C22", border: "1px solid #3A3A40", borderRadius: "6px", padding: "0.9rem",
-    boxShadow: "0 12px 32px rgba(0,0,0,0.6)", fontFamily: "'IBM Plex Sans', sans-serif", color: "#E8E3D3",
-  },
-  header: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" },
-  title: { fontFamily: cond, fontSize: "19px" },
-  close: {
-    background: "transparent", border: "1px solid #3A3A40", borderRadius: "3px", color: "#8C8A7E",
-    cursor: "pointer", fontSize: "12px", padding: "2px 5px",
-  },
+  ...dialogStyles,
   col: { display: "flex", flexDirection: "column" },
   name: { fontFamily: cond, fontSize: "16px", color: "#5CA88A" },
   muted: { fontSize: "12px", color: "#8C8A7E" },
-  check: { fontFamily: mono, fontSize: "11px" },
-  label: { display: "flex", flexDirection: "column", gap: "0.25rem", fontFamily: cond, fontSize: "13px", color: "#8C8A7E" },
-  select: {
-    background: "#15151A", border: "1px solid #3A3A40", borderRadius: "3px", color: "#E8E3D3",
-    fontFamily: mono, fontSize: "12px", padding: "4px 6px",
-  },
   summary: {
     fontSize: "13px", lineHeight: 1.45, background: "#15151A", border: "1px solid #2A2A30",
     borderRadius: "4px", padding: "0.5rem 0.6rem",
   },
   ally: { display: "flex", alignItems: "center", gap: "0.4rem", fontFamily: "'IBM Plex Sans', sans-serif", fontSize: "13px", color: "#E8E3D3" },
-  warn: { fontSize: "12px", color: "#D9A44A" },
   error: { fontSize: "12px", color: "#D94A4A" },
   buttons: { display: "flex", justifyContent: "flex-end", gap: "0.5rem" },
   primary: {

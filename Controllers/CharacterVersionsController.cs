@@ -244,11 +244,8 @@ public sealed partial class CharacterVersionsController : ControllerBase
         if (entity is null)
             return (null, NotFound(new { message = $"No character found with id '{characterId}'." }));
 
-        var allowed = user.IsAdmin
-            || entity.OwnerId == user.Id
-            || await _db.CharacterAccess.AnyAsync(a => a.CharacterId == characterId && a.PlayerId == user.Id, ct);
-        if (!allowed)
-            return (null, StatusCode(403, new { message = "You don't have access to this character." }));
+        if (!await CharacterAccessRules.CanOpen(_db, user, characterId, entity.OwnerId, ct))
+            return (null, CharacterAccessRules.Refusal());
 
         return (entity, null);
     }

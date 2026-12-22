@@ -27,6 +27,8 @@ export interface SkillDefinition {
   isCanonical?: boolean;
   /** Requirements to learn it (warned in the creator, never blocking). */
   prerequisites?: StuntPrerequisites;
+  /** Tag ids (TagsJson) — stunt bonuses can target "tag:<id>". */
+  tags?: string[];
 }
 
 import type { StuntPrerequisites } from "../../stunts/lib/stunts";
@@ -48,7 +50,7 @@ export const SKILLS: SkillDefinition[] = [
   { name: "Ranged Weapons", category: "combat", costMultiplier: 1, description: "Bows, thrown weapons, and other ranged attacks." },
   { name: "Alertness", category: "combat", costMultiplier: 1, description: "Noticing danger and reacting before it's too late." },
 
-  { name: "Athletics", category: "physical", costMultiplier: 1, description: "Running, jumping, climbing, acrobatic movement." },
+  { name: "Athletics", category: "combat", costMultiplier: 1, description: "Running, jumping, climbing, acrobatic movement." },
   { name: "Physique", category: "physical", costMultiplier: 1, description: "Raw toughness and physical resilience. Sets physical stress track size." },
   { name: "Stealth", category: "physical", costMultiplier: 1, description: "Moving unseen and unheard." },
   { name: "Survival", category: "physical", costMultiplier: 1, description: "Living off the land and enduring harsh conditions." },
@@ -61,7 +63,7 @@ export const SKILLS: SkillDefinition[] = [
   { name: "Rapport", category: "social", costMultiplier: 1, description: "Building genuine connection and trust." },
   { name: "Resolve", category: "social", costMultiplier: 1, description: "Mental fortitude. Sets mental stress track size." },
 
-  { name: "Cracking", category: "knowledge", costMultiplier: 1, description: "Bypassing locks, traps, and security measures." },
+  { name: "Cracking", category: "physical", costMultiplier: 1, description: "Bypassing locks, traps, and security measures." },
   // NOTE: per the rules, Cryptography is half-cost for any level <= your
   // Sealing level — that's a CONDITIONAL discount based on another
   // skill's rank, not a flat per-skill multiplier, so it can't be
@@ -70,8 +72,8 @@ export const SKILLS: SkillDefinition[] = [
   // a wrapper) if/when this rule gets implemented. Flagging rather than
   // silently mis-modeling it as a flat 0.5.
   { name: "Cryptography", category: "knowledge", costMultiplier: 1, description: "Codes, ciphers, and hidden messages. Half-cost per level <= your Sealing level (not yet modeled — see code comment)." },
-  { name: "Craftsmanship", category: "knowledge", costMultiplier: 1, requiresSpecialization: true, description: "A chosen craft or trade. Requires a specialization, e.g. Craftsmanship (Calligraphy)." },
-  { name: "Examination", category: "knowledge", costMultiplier: 1, description: "Careful investigation and forensic observation." },
+  { name: "Craftsmanship", category: "physical", costMultiplier: 1, requiresSpecialization: true, description: "A chosen craft or trade. Requires a specialization, e.g. Craftsmanship (Calligraphy)." },
+  { name: "Examination", category: "physical", costMultiplier: 1, description: "Careful investigation and forensic observation." },
   { name: "Medical Knowledge", category: "knowledge", costMultiplier: 1, description: "Diagnosis, treatment, and anatomy." },
 
   { name: "Chakra Reserves", category: "ninjutsu", costMultiplier: 2, description: "Total chakra pool. Costs double XP per rank. Sets max chakra (10 x rank)." },
@@ -114,6 +116,11 @@ export function aspectBonusForRank(rank: number): number {
  * whereas rounding the final total once gives a single, predictable
  * rounding step.
  */
+/** An XP cost multiplier as text, without the "×": 1.5 → "1.5", 2 → "2". */
+export function formatMultiplier(m: number): string {
+  return Number.isInteger(m) ? String(m) : m.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+}
+
 export function cumulativeCost(rank: number, costMultiplier: number): number {
   const base = (rank * (rank + 1)) / 2;
   return Math.round(base * costMultiplier);

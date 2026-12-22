@@ -14,6 +14,7 @@
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { clientPasswordHash } from "./passwordHash";
+import { api, ApiError } from "../../shared/api";
 
 export interface AuthUser {
   id: string;
@@ -41,55 +42,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Restore session on mount — if the browser has a valid session cookie
   // the server will return the user, otherwise 401 (expected, not an error).
   useEffect(() => {
-    fetch(`${API}/me`, { credentials: "include" })
-      .then(async (r) => {
-        if (r.ok) setUser(await r.json());
-      })
+    api<AuthUser>(`${API}/me`)
+      .then(setUser)
+      .catch(() => { /* not signed in */ })
       .finally(() => setLoading(false));
   }, []);
 
   async function login(username: string, password: string) {
     const passwordHash = await clientPasswordHash(username, password);
-    const post = (body: object) =>
-      fetch(`${API}/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify(body),
-      });
-
-    let r = await post({ username, passwordHash });
-    if (r.status === 409) {
-      const body = await r.clone().json().catch(() => null);
+    const post = (body: object) => api<AuthUser>(`${API}/login`, { body, fallback: "Login failed." });
+    try {
+      setUser(await post({ username, passwordHash }));
+    } catch (err) {
       // Pre-hashing account: one plaintext login so the server can upgrade it.
-      if (body?.reason === "legacy-password") r = await post({ username, passwordHash, legacyPassword: password });
+      if (!(err instanceof ApiError && err.reason === "legacy-password")) throw err;
+      setUser(await post({ username, passwordHash, legacyPassword: password }));
     }
-    if (!r.ok) {
-      const body = await r.json().catch(() => null);
-      throw new Error(body?.message ?? `Login failed (${r.status})`);
-    }
-    setUser(await r.json());
   }
 
   async function signup(username: string, password: string) {
     // The server only ever sees the hash, so it can't check the length.
     if (password.length < 8) throw new Error("Password must be at least 8 characters.");
     const passwordHash = await clientPasswordHash(username, password);
-    const r = await fetch(`${API}/signup`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify({ username, passwordHash }),
-    });
-    if (!r.ok) {
-      const body = await r.json().catch(() => null);
-      throw new Error(body?.message ?? `Signup failed (${r.status})`);
-    }
-    setUser(await r.json());
+    setUser(await api<AuthUser>(`${API}/signup`, { body: { username, passwordHash }, fallback: "Signup failed." }));
   }
 
   async function logout() {
-    await fetch(`${API}/logout`, { method: "POST", credentials: "include" });
+    await api(`${API}/logout`, { method: "POST" }).catch(() => { /* signed out either way */ });
     setUser(null);
   }
 

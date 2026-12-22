@@ -7,7 +7,8 @@
 // Skills: cumulative triangular cost × the skill's cost multiplier
 // (skillData.cumulativeCost). Jutsu: triangular, except every jutsu below
 // the strongest one in its element costs half; when several share the top
-// level only one pays full. Civilians can't hold jutsu, so theirs cost 0.
+// level only one pays full. Non-elemental jutsu ("None") always pay full:
+// they share no element (owner's ruling, matching the players' sheets). Civilians can't hold jutsu, so theirs cost 0.
 // Stunts: their fixed XP cost (rules: Experience → Buy Stunts), as stored
 // on the sheet entry when it was taken — so a version keeps the price it
 // was bought at. Bloodlines are 0-XP stunts. Repeatable stunts count once
@@ -30,6 +31,7 @@ export interface SkillCostInfo {
  * XP cost of each known jutsu, keyed by jutsu id. Per element, the single
  * highest-level jutsu pays the full triangular cost; every other jutsu of
  * that element is half price (ties: only the first pays full).
+ * Non-elemental jutsu are never halved.
  */
 export function jutsuCosts(
   levels: Record<number, number>,
@@ -47,7 +49,9 @@ export function jutsuCosts(
   const costs: Record<number, number> = {};
   for (const [idStr, level] of Object.entries(levels)) {
     const id = Number(idStr);
-    costs[id] = isFree(id) ? 0 : cumulativeCost(level, fullPayer.get(elementOf(id)) === id ? 1 : 0.5);
+    const element = elementOf(id);
+    const full = element === "None" || fullPayer.get(element) === id;
+    costs[id] = isFree(id) ? 0 : cumulativeCost(level, full ? 1 : 0.5);
   }
   return costs;
 }

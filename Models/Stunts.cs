@@ -138,7 +138,11 @@ public sealed record StuntBonusTerm
     public string Basis { get; init; } = "level";
     /// <summary>Skill whose level / AB is used; empty = the target itself.</summary>
     public string? Source { get; init; }
-    /// <summary>Skills that get the bonus.</summary>
+    /// <summary>What gets the bonus. Each entry is a skill name,
+    /// "category:&lt;skill category&gt;" (category:combat, category:physical…),
+    /// or "tag:&lt;tag id&gt;" — every skill or jutsu carrying that tag
+    /// (tag:role:Combat, tag:elem:Fire; an elem: tag also matches jutsu of
+    /// that element). See <see cref="StuntBonusCalc.TargetMatches"/>.</summary>
     public List<string> Targets { get; init; } = new();
     /// <summary>"down" (default), "up" or "nearest".</summary>
     public string Round { get; init; } = "down";
@@ -155,7 +159,19 @@ public sealed record StuntBonusCap
     public string Applies { get; init; } = "total";
 }
 
-/// <summary>One stunt's contribution to one skill.</summary>
+/// <summary>A skill or jutsu a bonus might apply to. Rank is its base
+/// rank (skill) or level (jutsu). Category is the skill's category
+/// (combat, physical…); Element the jutsu's element.</summary>
+public sealed record BonusSubject(string Name, string Kind, int Rank, string? Category,
+    IReadOnlyCollection<string> Tags, string? Element = null)
+{
+    public static BonusSubject Skill(string name, int rank, string? category, IReadOnlyCollection<string> tags) =>
+        new(name, "skill", rank, category, tags);
+    public static BonusSubject Jutsu(string name, int level, string element, IReadOnlyCollection<string> tags) =>
+        new(name, "jutsu", level, null, tags, element == "None" ? null : element);
+}
+
+/// <summary>One stunt's contribution to one skill or jutsu.</summary>
 public sealed record StuntBonusPart(string Stunt, int Value, string Detail);
 
 /// <summary>What the bonus calculation needs to know about a sheet.</summary>
@@ -169,41 +185,66 @@ public sealed record StuntSheetFacts
 
 public static class StuntBonusCalc
 {
-    public static int Ab(int rank) => 1 + Math.Max(0, rank) / 10; // CombatProfiles.Ab
+    public static int Ab(int rank) => Skills.AspectBonusForRank(rank);
 
     static int Round(double v, string mode) => mode switch
     {
-        "up" => (int)Math.Ceiling(v - 1e-9),
-        "nearest" => (int)Math.Round(v, MidpointRounding.AwayFromZero),
-        _ => (int)Math.Floor(v + 1e-9),
+        "up" => Amounts.Clamp(Math.Ceiling(v - 1e-9)),
+        "nearest" => Amounts.Clamp(Math.Round(v, MidpointRounding.AwayFromZero)),
+        _ => Amounts.Clamp(Math.Floor(v + 1e-9)),
     };
 
     static bool Same(string? a, string? b) => string.Equals(a?.Trim(), b?.Trim(), StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>A term's value for one target, from base ranks (other stunt
-    /// bonuses never feed into it, so bonuses can't chain).</summary>
-    public static int TermValue(StuntBonusTerm t, string target, Func<string, int> rankOf)
+    /// <summary>A target token's prefix for a skill category.</summary>
+    public const string CategoryPrefix = "category:";
+    /// <summary>A target token's prefix for a tag id (TagsJson).</summary>
+    public const string TagPrefix = "tag:";
+
+    /// <summary>Does a target token pick out this skill or jutsu? Skill names
+    /// match skills only (a jutsu named like a skill doesn't count).</summary>
+    public static bool TargetMatches(string token, BonusSubject s)
     {
-        var source = string.IsNullOrWhiteSpace(t.Source) ? target : t.Source!;
+        var t = token.Trim();
+        if (t.StartsWith(CategoryPrefix, StringComparison.OrdinalIgnoreCase))
+            return s.Kind == "skill" && Same(t[CategoryPrefix.Length..], s.Category);
+        if (t.StartsWith(TagPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            var tag = t[TagPrefix.Length..].Trim();
+            if (s.Tags.Any(x => Same(x, tag))) return true;
+            // elem:Fire also covers a Fire jutsu that isn't tagged
+            return tag.StartsWith("elem:", StringComparison.OrdinalIgnoreCase) && Same(tag[5..], s.Element);
+        }
+        return s.Kind == "skill" && Same(t, s.Name);
+    }
+
+    /// <summary>A term's value for one target, from base ranks (other stunt
+    /// bonuses never feed into it, so bonuses can't chain). An empty source
+    /// or cap skill means the target itself (a jutsu: its level).</summary>
+    public static int TermValue(StuntBonusTerm t, BonusSubject target, Func<string, int> rankOf)
+    {
+        int RankOf(string? skill) => string.IsNullOrWhiteSpace(skill) ? target.Rank : rankOf(skill!);
+        int src = RankOf(t.Source);
         double raw = t.Basis switch
         {
             "flat" => t.K,
-            "ab" => t.K * Ab(rankOf(source)),
-            _ => t.K * rankOf(source),
+            "ab" => t.K * Ab(src),
+            _ => t.K * src,
         };
         int v = Math.Max(0, Round(raw, t.Round ?? "down"));
         if (t.Cap is { } cap)
         {
-            int limit = (int)Math.Floor(cap.K * rankOf(string.IsNullOrWhiteSpace(cap.Skill) ? source : cap.Skill!) + 1e-9);
-            v = cap.Applies == "bonus" ? Math.Min(v, limit) : Math.Min(v, Math.Max(0, limit - rankOf(target)));
+            int capRank = string.IsNullOrWhiteSpace(cap.Skill) ? src : rankOf(cap.Skill!);
+            int limit = Amounts.Clamp(Math.Floor(cap.K * capRank + 1e-9));
+            v = cap.Applies == "bonus" ? Math.Min(v, limit) : Math.Min(v, Math.Max(0, limit - target.Rank));
         }
         return t.Negative ? -v : v;
     }
 
     /// <summary>A group's value for a target; null if no term targets it.</summary>
-    public static int? GroupValue(StuntBonusGroup g, string target, Func<string, int> rankOf)
+    public static int? GroupValue(StuntBonusGroup g, BonusSubject target, Func<string, int> rankOf)
     {
-        var values = g.Terms.Where(t => t.Targets.Any(x => Same(x, target)))
+        var values = g.Terms.Where(t => t.Targets.Any(x => TargetMatches(x, target)))
             .Select(t => TermValue(t, target, rankOf)).ToList();
         if (values.Count == 0) return null;
         return g.Pick == "lowest" ? values.Min() : values.Max();
@@ -211,7 +252,7 @@ public static class StuntBonusCalc
 
     /// <summary>Every unconditional bonus to <paramref name="target"/> from
     /// these stunts (whose requirements the caller has already checked).</summary>
-    public static List<StuntBonusPart> For(string target, IEnumerable<(string Name, StuntEffect Effect)> stunts,
+    public static List<StuntBonusPart> For(BonusSubject target, IEnumerable<(string Name, StuntEffect Effect)> stunts,
         Func<string, int> rankOf)
     {
         var parts = new List<StuntBonusPart>();
@@ -295,8 +336,8 @@ public static class StuntRules
     public static StuntEffect ParseEffect(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return new();
-        try { return JsonSerializer.Deserialize<StuntEffect>(json, Json) ?? new(); }
-        catch (JsonException) { return new(); }
+        try { return JsonNulls.Strip(JsonNode.Parse(json)).Deserialize<StuntEffect>(Json) ?? new(); }
+        catch (Exception e) when (e is JsonException or ArgumentException) { return new(); } // ArgumentException: repeated key
     }
 
     /// <summary>

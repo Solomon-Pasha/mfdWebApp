@@ -167,11 +167,11 @@ public sealed class JutsuController : ControllerBase
 
         var access = await _db.JutsuAccess.AsNoTracking()
             .Where(a => a.JutsuId == id)
-            .OrderBy(a => a.GrantedAt)
             .Select(a => new { a.PlayerId, a.GrantedAt })
             .ToListAsync(ct);
 
-        return Ok(new { jutsu.IsCanonical, access });
+        // SQLite can't sort by DateTimeOffset
+        return Ok(new { jutsu.IsCanonical, access = access.OrderBy(a => a.GrantedAt) });
     }
 
     [HttpPost("{id:int}/access")]

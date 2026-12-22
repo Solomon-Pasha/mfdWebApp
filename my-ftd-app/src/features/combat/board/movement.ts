@@ -13,6 +13,7 @@
 // ---------------------------------------------------------------------------
 
 import type { CardinalDir, CombatEntity, CombatSession, CombatZone } from "../lib/types";
+import { signedDelta } from "../../../shared/bonus/format";
 
 export const DIRS: ReadonlyArray<{ dir: CardinalDir; dx: number; dy: number }> = [
   { dir: "N", dx: 0,  dy: -1 },
@@ -217,6 +218,6 @@ export function movementSources(e: CombatEntity): string {
     const net = Math.max(0, sp.shifts - e.quickSteps);
     parts.push(`sprint${e.sprints.length > 1 ? ` ${i + 1}` : ""} +${net}`);
   });
-  if (e.movementAdjustment) parts.push(`GM ${e.movementAdjustment > 0 ? "+" : ""}${e.movementAdjustment}`);
+  if (e.movementAdjustment) parts.push(`GM ${signedDelta(e.movementAdjustment)}`);
   return parts.length ? parts.join(" · ") : "no movement action yet";
 }

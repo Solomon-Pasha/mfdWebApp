@@ -14,12 +14,14 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using FatedToDie.Data;
+using FatedToDie.Middleware;
 using FatedToDie.Engine;
 
 namespace FatedToDie.Controllers;
 
 [ApiController]
 [Route("api/research")]
+[ServiceFilter(typeof(RequireAuthFilter))]
 public sealed class TechHackingController : ControllerBase
 {
     private readonly FatedToDieDbContext _db;
@@ -42,7 +44,6 @@ public sealed class TechHackingController : ControllerBase
             query = query.Where(p => p.CharacterId == characterId);
 
         var projects = await query
-            .OrderByDescending(p => p.UpdatedAt)
             .Select(p => new ProjectSummary
             {
                 Id = p.Id,
@@ -61,7 +62,7 @@ public sealed class TechHackingController : ControllerBase
             })
             .ToListAsync(ct);
 
-        return Ok(projects);
+        return Ok(projects.OrderByDescending(p => p.UpdatedAt)); // SQLite can't sort by DateTimeOffset
     }
 
     // ------------------------------------------------------------------

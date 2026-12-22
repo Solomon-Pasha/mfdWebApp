@@ -17,6 +17,7 @@ import {
   type VersionDetail,
 } from "../lib/characterVersions";
 import { sheetXp, type SkillCostInfo } from "../lib/xpCost";
+import { signedDelta } from "../../../shared/bonus/format";
 
 interface Props {
   apiBaseUrl: string;
@@ -182,12 +183,12 @@ export default function VersionCompare({ apiBaseUrl, characterId, versionIds, sk
               <div style={styles.totalCard}>
                 <div style={styles.cardLabel}>Difference (B − A)</div>
                 <div style={{ ...styles.bigNumber, color: deltaColor(result.b.xp.total - result.a.xp.total) }}>
-                  {signed(result.b.xp.total - result.a.xp.total)} xp
+                  {signedDelta(result.b.xp.total - result.a.xp.total)} xp
                 </div>
                 <div style={styles.cardDate}>
-                  skills {signed(result.b.xp.skillTotal - result.a.xp.skillTotal)} · jutsu{" "}
-                  {signed(result.b.xp.jutsuTotal - result.a.xp.jutsuTotal)} · stunts{" "}
-                  {signed(result.b.xp.stuntTotal - result.a.xp.stuntTotal)}
+                  skills {signedDelta(result.b.xp.skillTotal - result.a.xp.skillTotal)} · jutsu{" "}
+                  {signedDelta(result.b.xp.jutsuTotal - result.a.xp.jutsuTotal)} · stunts{" "}
+                  {signedDelta(result.b.xp.stuntTotal - result.a.xp.stuntTotal)}
                 </div>
               </div>
             </div>
@@ -228,7 +229,7 @@ export default function VersionCompare({ apiBaseUrl, characterId, versionIds, sk
                         <td style={styles.tdNum}>{r.xpA ?? "—"}</td>
                         <td style={styles.tdNum}>{r.xpB ?? "—"}</td>
                         <td style={{ ...styles.tdNum, color: delta === null ? "#6E6A62" : deltaColor(delta) }}>
-                          {delta === null ? "no xp" : signed(delta)}
+                          {delta === null ? "no xp" : signedDelta(delta)}
                         </td>
                       </tr>
                     );
@@ -237,7 +238,7 @@ export default function VersionCompare({ apiBaseUrl, characterId, versionIds, sk
               </table>
             </div>
             <p style={styles.note}>
-              Jutsu below the strongest in their element cost half, so changing one jutsu can move another's cost.
+              Elemental jutsu below the strongest in their element cost half, so changing one jutsu can move another's cost.
               Aspects and condition cost no XP.
             </p>
           </>
@@ -245,10 +246,6 @@ export default function VersionCompare({ apiBaseUrl, characterId, versionIds, sk
       </div>
     </div>
   );
-}
-
-function signed(n: number) {
-  return n > 0 ? `+${n}` : String(n);
 }
 
 function deltaColor(n: number) {

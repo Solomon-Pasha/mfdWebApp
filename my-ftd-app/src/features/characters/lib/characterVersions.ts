@@ -9,6 +9,8 @@
 // can show them as amber warnings rather than red errors.
 // ---------------------------------------------------------------------------
 
+import { api } from "../../../shared/api";
+
 export interface VersionSummary {
   id: string;
   number: number;
@@ -67,31 +69,10 @@ export interface VersionDetail {
   snapshot: CharacterSnapshot;
 }
 
-export class ApiError extends Error {
-  status: number;
-  reason?: string;
-  constructor(status: number, message: string, reason?: string) {
-    super(message);
-    this.status = status;
-    this.reason = reason;
-  }
-  /** A rule-based refusal (409) — shown as a warning, not an error. */
-  get isRule() {
-    return this.status === 409;
-  }
-}
+export { ApiError } from "../../../shared/api";
 
-async function call<T>(url: string, method = "GET", body?: unknown): Promise<T> {
-  const r = await fetch(url, {
-    method,
-    headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
-  if (!r.ok) {
-    const b = await r.json().catch(() => null);
-    throw new ApiError(r.status, b?.message ?? `Server responded with ${r.status}`, b?.reason);
-  }
-  return r.json();
+function call<T>(url: string, method = "GET", body?: unknown): Promise<T> {
+  return api<T>(url, { method, body });
 }
 
 export function makeVersionApi(apiBaseUrl: string, characterId: string) {

@@ -38,7 +38,11 @@ builder.Services.AddDbContext<FatedToDieDbContext>(options =>
 // Register auth filters so controllers can use [ServiceFilter(typeof(...))]
 builder.Services.AddScoped<RequireAuthFilter>();
 builder.Services.AddScoped<RequireAdminFilter>();
+builder.Services.AddScoped<CharacterAccessFilter>();
 builder.Services.AddSingleton<FatedToDie.Combat.CombatSessionStore>();
+// Google Sheets import: redirects are followed by hand so only Google's hosts are reached.
+builder.Services.AddHttpClient(FatedToDie.Controllers.SheetImportController.ClientName)
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto);

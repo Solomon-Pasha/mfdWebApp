@@ -14,11 +14,14 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using FatedToDie.Data;
 using FatedToDie.Engine;
+using FatedToDie.Middleware;
 
 namespace FatedToDie.Controllers;
 
 [ApiController]
 [Route("api/characters/{characterId}/jutsu")]
+[ServiceFilter(typeof(RequireAuthFilter))]
+[ServiceFilter(typeof(CharacterAccessFilter), Order = 1)] // after the login check
 public sealed class CharacterJutsuController : ControllerBase
 {
     private readonly FatedToDieDbContext _db;
@@ -98,8 +101,8 @@ public sealed class CharacterJutsuController : ControllerBase
                 message = $"Character already knows '{jutsu.Name}'. Use PUT to update the level."
             });
 
-        if (request.Level < 1)
-            return BadRequest(new { message = "Level must be at least 1." });
+        if (request.Level is < 1 or > Amounts.MaxLevel)
+            return BadRequest(new { message = $"Level must be between 1 and {Amounts.MaxLevel}." });
 
         var row = new CharacterJutsuEntity
         {
@@ -151,8 +154,8 @@ public sealed class CharacterJutsuController : ControllerBase
                 message = $"Character '{characterId}' does not know jutsu {jutsuId}."
             });
 
-        if (request.Level < 1)
-            return BadRequest(new { message = "Level must be at least 1." });
+        if (request.Level is < 1 or > Amounts.MaxLevel)
+            return BadRequest(new { message = $"Level must be between 1 and {Amounts.MaxLevel}." });
 
         row.Level = request.Level;
         await _db.SaveChangesAsync(ct);

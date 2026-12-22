@@ -25,14 +25,16 @@
 // ---------------------------------------------------------------------------
 
 import { useEffect, useState, useMemo } from "react";
-import { JUTSU_TAGS } from "../../../shared/tags";
+import { JUTSU_TAGS, parseTags } from "../../../shared/tags";
 import TagSelector from "../../../shared/TagSelector";
 import PrerequisitesEditor, { cleanPrerequisites } from "../../stunts/components/PrerequisitesEditor";
 import { EMPTY_PREREQUISITES, parsePrerequisites, type StuntPrerequisites } from "../../stunts/lib/stunts";
 import { useSkills } from "../../skills/lib/useSkills";
-import JutsuEffectsEditor, { EMPTY_EFFECTS, hasEffects, normaliseEffects, FormulaInput, SkillList } from "./JutsuEffectsEditor";
+import JutsuEffectsEditor, { EMPTY_EFFECTS, hasEffects, normaliseEffects } from "./JutsuEffectsEditor";
+import BonusEditor, { AmountInput } from "../../../shared/bonus/BonusEditor";
 import type { CombatEffectsSpec, EffectFormula } from "../../combat/lib/types";
 import { describeFormula, evalFormula } from "../../combat/lib/abilities";
+import { clampDurability } from "../../../shared/amounts";
 import {
   DURATION_OPTIONS, CAST_SPEED_OPTIONS, RANGE_OPTIONS, AOE_OPTIONS,
   ADV_PRESETS, CUSTOM_PRESET, presetFor, presetStrainPerLevel, type AdvParams,
@@ -42,15 +44,12 @@ import {
   effectLevelsFor, effectStrainAtLevel, maxEffectAtLevel, levelsForMaxLevel, MAX_SKILL_LEVEL,
   type JutsuFeatures, type JutsuRow, type EffectRangeType, type TimeLadderStep,
 } from "../lib/jutsuCalc";
+import { useApi } from "../../../shared/useApi";
+import { api, errorText } from "../../../shared/api";
+import { JUTSU_ELEMENTS, elementLabel } from "../../../shared/elements";
+import { signed, signedDelta } from "../../../shared/bonus/format";
 
-const ELEMENTS = [
-  { value: "None", label: "Non-elemental" },
-  { value: "Fire", label: "Fire" },
-  { value: "Water", label: "Water" },
-  { value: "Earth", label: "Earth" },
-  { value: "Wind", label: "Wind" },
-  { value: "Lightning", label: "Lightning" },
-];
+const ELEMENTS = JUTSU_ELEMENTS.map((value) => ({ value, label: elementLabel(value) }));
 
 const TYPES = [
   { value: "Attack", label: "Attack" },
@@ -117,7 +116,7 @@ export default function JutsuCreator({
   const [type, setType] = useState("Attack");
   const [description, setDescription] = useState("");
   const [basedOnId, setBasedOnId] = useState("");
-  const [existingJutsu, setExistingJutsu] = useState<JutsuRef[]>([]);
+  const { data: existingJutsu, setData: setExistingJutsu } = useApi<JutsuRef[]>(`${apiBaseUrl}/jutsu`, []);
   const [notes, setNotes] = useState("");
   const [tags, setTags] = useState<string[]>([]);
   const [prereqs, setPrereqs] = useState<StuntPrerequisites>(EMPTY_PREREQUISITES);
@@ -179,13 +178,6 @@ export default function JutsuCreator({
   const [error, setError] = useState<string | null>(null);
   const [successName, setSuccessName] = useState<string | null>(null);
 
-  // Fetch jutsu list for "based on" picker
-  useEffect(() => {
-    fetch(`${apiBaseUrl}/jutsu`)
-      .then(r => r.ok ? r.json() : Promise.reject())
-      .then((d: JutsuRef[]) => setExistingJutsu(d))
-      .catch(() => {});
-  }, [apiBaseUrl]);
 
   // Fills the form from a saved jutsu. Used to load the jutsu being edited
   // and to inherit everything from a "Based on" jutsu (withName = false keeps
@@ -195,10 +187,7 @@ export default function JutsuCreator({
     setElement(j.element ?? "None");
     setType(j.type ?? "Attack");
     setDescription(j.description ?? "");
-    try {
-      const parsedTags = JSON.parse(j.tagsJson ?? "[]");
-      setTags(Array.isArray(parsedTags) ? parsedTags : []);
-    } catch { setTags([]); }
+    setTags(parseTags(j.tagsJson));
     if (withName) setPrereqs(parsePrerequisites(j.prerequisitesJson));
 
     let f: JutsuFeatures | null = null;
@@ -335,11 +324,7 @@ export default function JutsuCreator({
     if (!jutsuId) return;
     let cancelled = false;
     setLoading(true);
-    fetch(`${apiBaseUrl}/jutsu/${jutsuId}`)
-      .then(async r => {
-        if (!r.ok) throw new Error(`Server responded with ${r.status}`);
-        return r.json();
-      })
+    api(`${apiBaseUrl}/jutsu/${jutsuId}`)
       .then(j => {
         if (cancelled) return;
         applyJutsu(j, true);
@@ -348,7 +333,7 @@ export default function JutsuCreator({
       })
       .catch(err => {
         if (cancelled) return;
-        setLoadError(err instanceof Error ? err.message : "Failed to load jutsu.");
+        setLoadError(errorText(err, "Failed to load jutsu."));
         setLoading(false);
       });
     return () => { cancelled = true; };
@@ -366,9 +351,7 @@ export default function JutsuCreator({
     }
     setError(null);
     try {
-      const r = await fetch(`${apiBaseUrl}/jutsu/${id}`);
-      if (!r.ok) throw new Error(`Couldn't load the base jutsu (${r.status}).`);
-      applyJutsu(await r.json(), false);
+      applyJutsu(await api(`${apiBaseUrl}/jutsu/${id}`, { fallback: "Couldn't load the base jutsu." }), false);
       setBasedOnId(id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't load the base jutsu.");
@@ -392,7 +375,7 @@ export default function JutsuCreator({
         : Math.abs(effectMultiplier - 1 / 3) < 0.01 ? `${ab}/3`
         : `${effectMultiplier}×${ab}`;
       const round = effectMultiplier !== 1 ? ` (round ${effectRounding})` : "";
-      const plus = effectPlus ? `${effectPlus > 0 ? "+" : ""}${effectPlus}` : "";
+      const plus = effectPlus ? signed(effectPlus) : "";
       const cap = parseInt(effectCap) > 0 ? `, max ${parseInt(effectCap)}` : "";
       return `${effectMin} to ${m}${plus}${round}${cap}`;
     }
@@ -444,7 +427,7 @@ export default function JutsuCreator({
     if (durabilityFormula) {
       const f = durabilityFormula;
       const desc = `Formula: ${describeFormula(f)}`;
-      const at = (effect: number, level: number) => Math.max(1, evalFormula(f, effect, level));
+      const at = (effect: number, level: number) => clampDurability(evalFormula(f, effect, level));
       if (f.kind === "effect") {
         const values = levelNums.map(e => at(e, 0));
         rows.push({ key: "Durability", value: desc, formula: f, valuePerLevel: values, strainPerLevel: values.map(durabilityStrain) });
@@ -610,18 +593,7 @@ export default function JutsuCreator({
     try {
       const url = isEditMode ? `${apiBaseUrl}/jutsu/${jutsuId}` : `${apiBaseUrl}/jutsu`;
       const method = isEditMode ? "PUT" : "POST";
-      const response = await fetch(url, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-
-      if (!response.ok) {
-        const b = await response.json().catch(() => null);
-        throw new Error(b?.message ?? `Server responded with ${response.status}`);
-      }
-
-      const saved = await response.json();
+      const saved = await api(url, { method, body });
       setSuccessName(saved.name);
       if (isEditMode) {
         onSaved?.(saved.name);
@@ -807,7 +779,7 @@ export default function JutsuCreator({
                 <div style={{ display: "flex", flexWrap: "wrap", gap: "3px", marginTop: "4px" }}>
                   {parsedEffectStrain.map((v, i) => (
                     <span key={i} style={s.strainTag}>
-                      E{(levelNums[0] ?? 1) + i}: {v > 0 ? "+" : ""}{v}
+                      E{(levelNums[0] ?? 1) + i}: {signedDelta(v)}
                     </span>
                   ))}
                 </div>
@@ -878,7 +850,7 @@ export default function JutsuCreator({
         {durabilityFormula && (
           <div style={s.specRow}>
             <span style={s.specKey} />
-            <FormulaInput label="Durability (boxes)" value={durabilityFormula} onChange={setDurabilityFormula} />
+            <AmountInput label="Durability (boxes)" value={durabilityFormula} onChange={setDurabilityFormula} />
             {(durabilityFormula.kind === "level" || durabilityFormula.kind === "ab") && (
               <label style={s.checkLabel} title="The caster's level isn't known here; strain is charged for the durability at this jutsu level. Combat uses the caster's real level.">
                 strain priced at level
@@ -888,10 +860,10 @@ export default function JutsuCreator({
             )}
             <span style={s.strainTag}>
               {durabilityFormula.kind === "effect"
-                ? levelNums.map(e => `E${e}: ${Math.max(1, evalFormula(durabilityFormula, e, 0))}`).join(" · ")
+                ? levelNums.map(e => `E${e}: ${clampDurability(evalFormula(durabilityFormula, e, 0))}`).join(" · ")
                 : durabilityFormula.kind === "flat"
-                ? `${Math.max(1, evalFormula(durabilityFormula, 0, 0))} boxes`
-                : `${Math.max(1, evalFormula(durabilityFormula, 0, durabilityPricedAt))} boxes at L${durabilityPricedAt}`}
+                ? `${clampDurability(evalFormula(durabilityFormula, 0, 0))} boxes`
+                : `${clampDurability(evalFormula(durabilityFormula, 0, durabilityPricedAt))} boxes at L${durabilityPricedAt}`}
             </span>
           </div>
         )}
@@ -1058,8 +1030,8 @@ export default function JutsuCreator({
             {preset ? (
               <span style={{ ...s.muted, margin: 0, fontFamily: "'IBM Plex Mono', monospace" }}
                 title="Fixed cost from the rules">
-                {per ? `5×Effect strain: ${per.map(v => (v > 0 ? "+" : "") + v).join(", ")}`
-                  : `${preset.strain > 0 ? "+" : ""}${preset.strain}`}
+                {per ? `5×Effect strain: ${per.map(signedDelta).join(", ")}`
+                  : signedDelta(preset.strain)}
               </span>
             ) : (
               <>
@@ -1081,22 +1053,12 @@ export default function JutsuCreator({
               </div>
             )}
             {preset?.params && row.params && (
-              <div style={{ flexBasis: "100%", display: "flex", flexDirection: "column", gap: "0.4rem" }}>
-                <SkillList value={row.params.skills} skillNames={skillDefs.map(sk => sk.name)}
-                  onChange={skills => updateAdvDis(row.id, { params: { ...row.params!, skills } })} />
-                <FormulaInput label={adv ? "Bonus" : "Penalty"} value={row.params.formula}
-                  onChange={f => updateAdvDis(row.id, { params: { ...row.params!, formula: { ...f, kind: f.kind === "armor" ? "effect" : f.kind } } })} />
-                <label style={s.checkLabel}>
-                  On
-                  <select style={{ ...s.specSelect, marginLeft: "0.4rem" }} value={row.params.who}
-                    onChange={e => updateAdvDis(row.id, { params: { ...row.params!, who: e.target.value as AdvParams["who"] } })}>
-                    <option value="target">whoever it's cast on</option>
-                    <option value="caster">its user, whenever it's used</option>
-                  </select>
-                </label>
-                {row.params.skills.length === 0 && (
-                  <span style={{ fontSize: "0.78rem", color: "#D97A4A" }}>Add a skill — combat ignores it until one is named.</span>
-                )}
+              <div style={{ flexBasis: "100%" }}>
+                <BonusEditor value={row.params} skillNames={skillDefs.map(sk => sk.name)}
+                  onChange={params => updateAdvDis(row.id, { params })}
+                  amountLabel={adv ? "Bonus" : "Penalty"}
+                  who={[{ value: "target", label: "on whoever it's cast on" }, { value: "caster", label: "on its user, whenever it's used" }]}
+                  emptyWarning="Add a skill — combat ignores it until one is named." />
               </div>
             )}
             {!preset && row.scales && (
@@ -1121,7 +1083,7 @@ export default function JutsuCreator({
           </div>
           <div style={s.totalsRow}>
             <span style={s.totalsCell}>Strain</span>
-            {totals.strain.map((v, i) => <span key={i} style={{ ...s.totalsCell, color: v < 0 ? "#5C7A6E" : "#E8E3D3" }}>{v > 0 ? "+" : ""}{v}</span>)}
+            {totals.strain.map((v, i) => <span key={i} style={{ ...s.totalsCell, color: v < 0 ? "#5C7A6E" : "#E8E3D3" }}>{signedDelta(v)}</span>)}
           </div>
           <div style={s.totalsRow}>
             <span style={s.totalsCell}>CP</span>

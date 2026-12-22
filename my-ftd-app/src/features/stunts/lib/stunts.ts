@@ -21,9 +21,11 @@
 // require their stunt; their level follows features.levelSkill.
 // ---------------------------------------------------------------------------
 
-import { useEffect, useState } from "react";
+import { useMemo } from "react";
 import type { BuffDef } from "../../combat/lib/types";
 import { MAX_SKILL_LEVEL } from "../../jutsu/lib/jutsuCalc";
+import { clampAmount } from "../../../shared/amounts";
+import { useApi } from "../../../shared/useApi";
 
 export const STUNT_CATEGORIES = [
   "General", "Combat", "Combination", "Ninjutsu", "Sealing", "Summoning",
@@ -42,7 +44,7 @@ export const STUNT_TAG = {
   action: "stunt:Action",
 } as const;
 
-export const JUTSU_ELEMENTS = ["None", "Fire", "Water", "Earth", "Wind", "Lightning"] as const;
+export { JUTSU_ELEMENTS } from "../../../shared/elements";
 
 export interface SkillRequirement {
   skill: string;
@@ -172,22 +174,8 @@ export function normaliseStunt(raw: Stunt): Stunt {
 
 /** Loads GET /api/stunts. Bump refreshKey to reload. */
 export function useStunts(apiBaseUrl = "/api", refreshKey = 0) {
-  const [stunts, setStunts] = useState<Stunt[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    fetch(`${apiBaseUrl}/stunts`)
-      .then(async (r) => {
-        if (!r.ok) throw new Error(`Server responded with ${r.status}`);
-        return (await r.json()) as Stunt[];
-      })
-      .then((rows) => { if (!cancelled) { setStunts(rows.map(normaliseStunt)); setError(null); } })
-      .catch((e) => { if (!cancelled) setError(e instanceof Error ? e.message : "Failed to load stunts."); })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [apiBaseUrl, refreshKey]);
+  const { data, loading, error } = useApi<Stunt[]>(`${apiBaseUrl}/stunts`, [], refreshKey);
+  const stunts = useMemo(() => data.map(normaliseStunt), [data]);
   return { stunts, loading, error };
 }
 
@@ -288,25 +276,65 @@ const sameSkill = (a?: string | null, b?: string | null) =>
   (a ?? "").trim().toLowerCase() === (b ?? "").trim().toLowerCase();
 
 function roundBy(v: number, mode: string): number {
-  if (mode === "up") return Math.ceil(v - 1e-9);
-  if (mode === "nearest") return Math.sign(v) * Math.round(Math.abs(v));
-  return Math.floor(v + 1e-9);
+  if (mode === "up") return clampAmount(Math.ceil(v - 1e-9));
+  if (mode === "nearest") return clampAmount(Math.sign(v) * Math.round(Math.abs(v)));
+  return clampAmount(Math.floor(v + 1e-9));
 }
 
-/** One term's value for a target, from base ranks (bonuses never chain). */
-export function termValue(t: StuntBonusTerm, target: string, rankOf: (s: string) => number): number {
-  const source = t.source?.trim() ? t.source : target;
-  const raw = t.basis === "flat" ? t.k : t.basis === "ab" ? t.k * abOf(rankOf(source)) : t.k * rankOf(source);
+/** A skill or jutsu a bonus might apply to (BonusSubject in Models/Stunts.cs).
+ *  rank = base skill rank, or the jutsu's level. */
+export interface BonusSubject {
+  name: string;
+  kind: "skill" | "jutsu";
+  rank: number;
+  category?: string | null;
+  tags?: string[];
+  element?: string | null;
+}
+
+/** Target token prefixes: a skill category, or a tag id (skills or jutsu). */
+export const TARGET_CATEGORY = "category:";
+export const TARGET_TAG = "tag:";
+
+/** Does a target token pick out this skill / jutsu? (TargetMatches in C#)
+ *  Plain names match skills only; "category:combat" a skill category;
+ *  "tag:role:Combat" anything with that tag ("tag:elem:Fire" also matches
+ *  a jutsu whose element is Fire). */
+export function targetMatches(token: string, s: BonusSubject): boolean {
+  const t = token.trim();
+  const lower = t.toLowerCase();
+  if (lower.startsWith(TARGET_CATEGORY)) return s.kind === "skill" && sameSkill(t.slice(TARGET_CATEGORY.length), s.category);
+  if (lower.startsWith(TARGET_TAG)) {
+    const tag = t.slice(TARGET_TAG.length).trim();
+    if ((s.tags ?? []).some((x) => sameSkill(x, tag))) return true;
+    return tag.toLowerCase().startsWith("elem:") && sameSkill(tag.slice(5), s.element && s.element !== "None" ? s.element : null);
+  }
+  return s.kind === "skill" && sameSkill(t, s.name);
+}
+
+/** A plain skill name as a subject (no tags / category known). */
+const asSubject = (target: string | BonusSubject, rankOf: (s: string) => number): BonusSubject =>
+  typeof target === "string" ? { name: target, kind: "skill", rank: rankOf(target) } : target;
+
+/** One term's value for a target, from base ranks (bonuses never chain).
+ *  Empty source / cap skill = the target itself (a jutsu: its level). */
+export function termValue(t: StuntBonusTerm, target: string | BonusSubject, rankOf: (s: string) => number): number {
+  const subj = asSubject(target, rankOf);
+  const rk = (skill?: string | null) => (skill?.trim() ? rankOf(skill) : subj.rank);
+  const src = rk(t.source);
+  const raw = t.basis === "flat" ? t.k : t.basis === "ab" ? t.k * abOf(src) : t.k * src;
   let v = Math.max(0, roundBy(raw, t.round ?? "down"));
   if (t.cap) {
-    const limit = Math.floor(t.cap.k * rankOf(t.cap.skill?.trim() ? t.cap.skill : source) + 1e-9);
-    v = t.cap.applies === "bonus" ? Math.min(v, limit) : Math.min(v, Math.max(0, limit - rankOf(target)));
+    const capRank = t.cap.skill?.trim() ? rankOf(t.cap.skill) : src;
+    const limit = clampAmount(Math.floor(t.cap.k * capRank + 1e-9));
+    v = t.cap.applies === "bonus" ? Math.min(v, limit) : Math.min(v, Math.max(0, limit - subj.rank));
   }
   return t.negative ? -v : v;
 }
 
-export function groupValue(g: StuntBonusGroup, target: string, rankOf: (s: string) => number): number | null {
-  const values = g.terms.filter((t) => t.targets.some((x) => sameSkill(x, target))).map((t) => termValue(t, target, rankOf));
+export function groupValue(g: StuntBonusGroup, target: string | BonusSubject, rankOf: (s: string) => number): number | null {
+  const subj = asSubject(target, rankOf);
+  const values = g.terms.filter((t) => t.targets.some((x) => targetMatches(x, subj))).map((t) => termValue(t, subj, rankOf));
   if (values.length === 0) return null;
   return g.pick === "lowest" ? Math.min(...values) : Math.max(...values);
 }
@@ -315,7 +343,7 @@ export interface StuntBonusPart { stunt: string; value: number }
 
 /** Unconditional bonuses to `target` from these stunts (requirements
  *  already checked by the caller). */
-export function stuntBonusesFor(target: string, stunts: { name: string; effect: StuntEffect }[],
+export function stuntBonusesFor(target: string | BonusSubject, stunts: { name: string; effect: StuntEffect }[],
   rankOf: (s: string) => number): StuntBonusPart[] {
   const parts: StuntBonusPart[] = [];
   const stacked = new Map<string, StuntBonusPart>();
@@ -349,6 +377,19 @@ const fraction = (k: number) => {
   return `${+k.toFixed(2)}`;
 };
 
+/** "category:combat" → "combat skills", "tag:elem:Fire" → "Fire jutsu / skills". */
+export function describeTarget(token: string): string {
+  const t = token.trim();
+  const lower = t.toLowerCase();
+  if (lower.startsWith(TARGET_CATEGORY)) return `${t.slice(TARGET_CATEGORY.length)} skills`;
+  if (lower.startsWith(TARGET_TAG)) {
+    const tag = t.slice(TARGET_TAG.length);
+    if (tag.toLowerCase().startsWith("elem:")) return `${tag.slice(5)} jutsu`;
+    return `anything tagged ${tag}`;
+  }
+  return t;
+}
+
 export function describeTerm(t: StuntBonusTerm): string {
   const sign = t.negative ? "−" : "+";
   const src = t.source?.trim() || "own";
@@ -358,7 +399,7 @@ export function describeTerm(t: StuntBonusTerm): string {
   const cap = t.cap
     ? `, capped at ${t.cap.k === 1 ? "" : `${+t.cap.k.toFixed(2)}× `}${t.cap.skill?.trim() || src} level${t.cap.applies === "bonus" ? " (bonus)" : ""}`
     : "";
-  return `${sign}${amount} to ${t.targets.join(", ") || "—"}${cap}`;
+  return `${sign}${amount} to ${t.targets.map(describeTarget).join(", ") || "—"}${cap}`;
 }
 
 export function describeBonusGroup(g: StuntBonusGroup): string {
@@ -399,7 +440,9 @@ export const clampLevel = (n: number) => Math.max(0, Math.min(MAX_SKILL_LEVEL, M
 
 export interface StuntLink { stunt: Stunt; why: string; kind: "requires" | "unlocks" | "combines" | "bonus"; }
 
-export function stuntsForSkill(skill: string, stunts: Stunt[]): StuntLink[] {
+export function stuntsForSkill(skill: string, stunts: Stunt[],
+  info?: { category?: string | null; tags?: string[] }): StuntLink[] {
+  const subject: BonusSubject = { name: skill, kind: "skill", rank: 0, category: info?.category, tags: info?.tags };
   const out: StuntLink[] = [];
   for (const s of stunts) {
     for (const r of s.prerequisites.skills) {
@@ -408,15 +451,20 @@ export function stuntsForSkill(skill: string, stunts: Stunt[]): StuntLink[] {
     }
     if (s.effect.unlocksSkills?.includes(skill)) out.push({ stunt: s, why: "unlocks it", kind: "unlocks" });
     for (const g of s.effect.bonuses ?? [])
-      if (g.terms.some((t) => t.targets.some((x) => sameSkill(x, skill))))
+      if (g.terms.some((t) => t.targets.some((x) => targetMatches(x, subject))))
         out.push({ stunt: s, why: describeBonusGroup(g), kind: "bonus" });
   }
   return out;
 }
 
-export function stuntsForJutsu(jutsuId: number, element: string | undefined, stunts: Stunt[]): StuntLink[] {
+export function stuntsForJutsu(jutsuId: number, element: string | undefined, stunts: Stunt[],
+  info?: { name?: string; tags?: string[] }): StuntLink[] {
   const out: StuntLink[] = [];
+  const subject: BonusSubject = { name: info?.name ?? "", kind: "jutsu", rank: 0, tags: info?.tags, element };
   for (const s of stunts) {
+    for (const g of s.effect.bonuses ?? [])
+      if (g.terms.some((t) => t.targets.some((x) => targetMatches(x, subject))))
+        out.push({ stunt: s, why: describeBonusGroup(g), kind: "bonus" });
     for (const r of s.prerequisites.jutsu) {
       if (r.jutsuId === jutsuId) out.push({ stunt: s, why: describeJutsuReq(r), kind: "requires" });
       else if (r.jutsuId == null && (r.element === element || (r.element === "Any" && element && element !== "None")))

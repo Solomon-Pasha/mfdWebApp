@@ -12,7 +12,7 @@
 // ---------------------------------------------------------------------------
 
 import { advRollMods, cpAt } from "../lib/abilities";
-import { attackDialogStyles as d } from "../dialogs/AttackDialog";
+import { dialogStyles as d } from "../dialogs/DialogFrame";
 import type { AbilityProfile } from "../lib/types";
 
 interface AdvOptionsProps {

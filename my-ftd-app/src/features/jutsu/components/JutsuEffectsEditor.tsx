@@ -34,9 +34,8 @@
 import type {
   ArmorDef, BuffDef, CombatEffectsSpec, ConstructDef, EffectFormula, MovementDef, PowerUpDef, ZoneEffectDef,
 } from "../../combat/lib/types";
-import { SKILL_GROUPS, describeFormula, describeSkills } from "../../combat/lib/abilities";
-
-const ELEMENTS = ["Fire", "Water", "Earth", "Wind", "Lightning"];
+import BonusEditor, { AmountInput, SkillTargets } from "../../../shared/bonus/BonusEditor";
+import { bonusStyles as e } from "../../../shared/bonus/styles";
 
 export const EMPTY_EFFECTS: CombatEffectsSpec = {
   buffs: [], powerUp: null, armor: null, initiative: null, movement: null, zone: null, construct: null,
@@ -94,15 +93,7 @@ export function normaliseEffects(raw: any, legacyBuff?: any): CombatEffectsSpec 
       protectsCaster: raw.construct.protectsCaster !== false,
       trapsTarget: !!raw.construct.trapsTarget,
     } : null,
-    buffs: Array.isArray(raw?.buffs) ? raw.buffs.map((b: any): BuffDef => ({
-      skills: Array.isArray(b.skills) ? b.skills : [],
-      element: b.element ?? null,
-      formula: f(b.formula, formula()),
-      negative: !!b.negative,
-      alt: b.alt ? f(b.alt, formula()) : null,
-      altLabel: b.altLabel ?? null,
-      who: b.who === "zone" ? "zone" : "target",
-    })) : [],
+    buffs: Array.isArray(raw?.buffs) ? raw.buffs.map(buff) : [],
     powerUp: raw?.powerUp ? {
       aspect: raw.powerUp.aspect ?? "",
       tags: f(raw.powerUp.tags, formula()),
@@ -131,6 +122,18 @@ export function normaliseEffects(raw: any, legacyBuff?: any): CombatEffectsSpec 
   return fx;
 }
 
+/** A new, empty buff / debuff. */
+const newBuff = (patch: Partial<BuffDef> = {}): BuffDef => ({
+  skills: [], element: null, formula: formula(), negative: false, alt: null, altLabel: null, who: "target", ...patch,
+});
+
+/** One list's change and remove handlers for its i-th buff. */
+const buffAt = (list: BuffDef[], i: number, save: (v: BuffDef[]) => void) => ({
+  value: list[i],
+  onChange: (b: BuffDef) => save(list.map((x, j) => (j === i ? b : x))),
+  onRemove: () => save(list.filter((_, j) => j !== i)),
+});
+
 interface Props {
   value: CombatEffectsSpec;
   onChange: (fx: CombatEffectsSpec) => void;
@@ -139,14 +142,10 @@ interface Props {
 
 export default function JutsuEffectsEditor({ value, onChange, skillNames }: Props) {
   const set = (patch: Partial<CombatEffectsSpec>) => onChange({ ...value, ...patch });
-  const setBuff = (i: number, patch: Partial<BuffDef>) =>
-    set({ buffs: value.buffs.map((b, j) => (j === i ? { ...b, ...patch } : b)) });
   const setPu = (patch: Partial<PowerUpDef>) => value.powerUp && set({ powerUp: { ...value.powerUp, ...patch } });
   const setArmor = (patch: Partial<ArmorDef>) => value.armor && set({ armor: { ...value.armor, ...patch } });
   const setMove = (patch: Partial<MovementDef>) => value.movement && set({ movement: { ...value.movement, ...patch } });
   const setZone = (patch: Partial<ZoneEffectDef>) => value.zone && set({ zone: { ...value.zone, ...patch } });
-  const setZoneBuff = (i: number, patch: Partial<BuffDef>) =>
-    value.zone && setZone({ buffs: value.zone.buffs.map((b, j) => (j === i ? { ...b, ...patch } : b)) });
   const setCon = (patch: Partial<ConstructDef>) => value.construct && set({ construct: { ...value.construct, ...patch } });
 
   return (
@@ -156,59 +155,10 @@ export default function JutsuEffectsEditor({ value, onChange, skillNames }: Prop
         the advantage / disadvantage rows below (Skill Bonus, Multi-Taggable, Affects Initiative…).
       </p>
 
-      {value.buffs.map((b, i) => (
-        <div key={i} style={{ ...e.card, borderColor: b.negative ? "#3A2420" : "#2A3A34" }}>
-          <div style={e.cardHead}>
-            <select style={e.select} value={b.negative ? "neg" : "pos"} onChange={ev => setBuff(i, { negative: ev.target.value === "neg" })}>
-              <option value="pos">Buff (+)</option>
-              <option value="neg">Debuff (−)</option>
-            </select>
-            <select style={e.select} value={b.element !== null ? "element" : "skills"}
-              onChange={ev => setBuff(i, ev.target.value === "element"
-                ? { element: "Fire", skills: [] } : { element: null })}>
-              <option value="skills">to skills</option>
-              <option value="element">to an element</option>
-            </select>
-            <select style={e.select} value={b.who} onChange={ev => setBuff(i, { who: ev.target.value as BuffDef["who"] })}>
-              <option value="target">on the target</option>
-              <option value="zone">on everyone in the target's zone</option>
-            </select>
-            <button style={e.remove} onClick={() => set({ buffs: value.buffs.filter((_, j) => j !== i) })}>✕</button>
-          </div>
-
-          {b.element !== null ? (
-            <label style={e.field}>Element
-              <select style={e.select} value={b.element} onChange={ev => setBuff(i, { element: ev.target.value })}>
-                {ELEMENTS.map(el => <option key={el}>{el}</option>)}
-              </select>
-            </label>
-          ) : (
-            <SkillList value={b.skills} onChange={skills => setBuff(i, { skills })} skillNames={skillNames} />
-          )}
-
-          <FormulaInput label="Amount" value={b.formula} allowArmor={!!value.armor}
-            onChange={formula => setBuff(i, { formula })} />
-
-          <label style={e.check}>
-            <input type="checkbox" checked={!!b.alt}
-              onChange={ev => setBuff(i, ev.target.checked ? { alt: formula(), altLabel: "while moving" } : { alt: null, altLabel: null })} />
-            Alternate value the GM can switch to
-          </label>
-          {b.alt && (
-            <div style={e.row}>
-              <FormulaInput label="Alt amount" value={b.alt} onChange={alt => setBuff(i, { alt })} />
-              <label style={e.field}>When
-                <input style={e.input} value={b.altLabel ?? ""} placeholder="while moving"
-                  onChange={ev => setBuff(i, { altLabel: ev.target.value })} />
-              </label>
-            </div>
-          )}
-          <span style={e.summary}>
-            {b.negative ? "−" : "+"}{describeFormula(b.formula)} to {b.element ? `${b.element} rolls` : describeSkills(b.skills)}
-            {b.who === "zone" ? " for everyone in the zone" : ""}
-            {b.alt ? ` · ${b.negative ? "−" : "+"}${describeFormula(b.alt)} ${b.altLabel ?? ""}` : ""}
-          </span>
-        </div>
+      {value.buffs.map((_, i) => (
+        <BonusEditor key={i} {...buffAt(value.buffs, i, buffs => set({ buffs }))} skillNames={skillNames}
+          sign elements alternate allowArmor={!!value.armor}
+          who={[{ value: "target", label: "on the target" }, { value: "zone", label: "on everyone in the target's zone" }]} />
       ))}
 
       {value.powerUp && (
@@ -229,7 +179,7 @@ export default function JutsuEffectsEditor({ value, onChange, skillNames }: Prop
               </select>
             </label>
           </div>
-          <FormulaInput label="Free tags" value={value.powerUp.tags} onChange={tags => setPu({ tags })} />
+          <AmountInput label="Free tags" value={value.powerUp.tags} onChange={tags => setPu({ tags })} />
           <div style={e.row}>
             <label style={e.field}>Tags
               <select style={e.select} value={value.powerUp.refresh}
@@ -252,7 +202,7 @@ export default function JutsuEffectsEditor({ value, onChange, skillNames }: Prop
             Lost when the holder leaves the zone it was cast in
           </label>
           <span style={e.label}>Helps only these rolls (empty = any)</span>
-          <SkillList value={value.powerUp.skills} onChange={skills => setPu({ skills })} skillNames={skillNames} />
+          <SkillTargets value={value.powerUp.skills} onChange={skills => setPu({ skills })} skillNames={skillNames} />
         </div>
       )}
 
@@ -262,7 +212,7 @@ export default function JutsuEffectsEditor({ value, onChange, skillNames }: Prop
             <span style={e.cardTitle}>Armor</span>
             <button style={e.remove} onClick={() => set({ armor: null, buffs: value.buffs.filter(b => b.formula.kind !== "armor") })}>✕</button>
           </div>
-          <FormulaInput label="Rating" value={value.armor.rating} onChange={rating => setArmor({ rating })} />
+          <AmountInput label="Rating" value={value.armor.rating} onChange={rating => setArmor({ rating })} />
           <label style={e.check}>
             <input type="checkbox" checked={value.armor.ablative} onChange={ev => setArmor({ ablative: ev.target.checked })} />
             Ablative — loses 1 per shift it blocks; the jutsu ends at 0
@@ -281,7 +231,7 @@ export default function JutsuEffectsEditor({ value, onChange, skillNames }: Prop
             <span style={e.cardTitle}>Initiative (cast before combat starts)</span>
             <button style={e.remove} onClick={() => set({ initiative: null })}>✕</button>
           </div>
-          <FormulaInput label="Bonus" value={value.initiative} onChange={initiative => set({ initiative })} />
+          <AmountInput label="Bonus" value={value.initiative} onChange={initiative => set({ initiative })} />
         </div>
       )}
 
@@ -298,11 +248,11 @@ export default function JutsuEffectsEditor({ value, onChange, skillNames }: Prop
               <option value="target">the target, pushed on a hit (attack jutsu)</option>
             </select>
           </label>
-          <FormulaInput label="Up to … zones (each costs 1 + Border)" value={value.movement.zones} onChange={zones => setMove({ zones })} />
+          <AmountInput label="Up to … zones (each costs 1 + Border)" value={value.movement.zones} onChange={zones => setMove({ zones })} />
           {value.movement.ignoreBorder ? (
             <div style={e.row}>
               <div style={{ flex: 1 }}>
-                <FormulaInput label="Border points waived (total)" value={value.movement.ignoreBorder}
+                <AmountInput label="Border points waived (total)" value={value.movement.ignoreBorder}
                   onChange={ignoreBorder => setMove({ ignoreBorder })} />
               </div>
               <button style={e.remove} onClick={() => setMove({ ignoreBorder: null })}>✕</button>
@@ -324,7 +274,7 @@ export default function JutsuEffectsEditor({ value, onChange, skillNames }: Prop
             <span style={e.cardTitle}>Zone effect</span>
             <button style={e.remove} onClick={() => set({ zone: null })}>✕</button>
           </div>
-          <FormulaInput label="Zones covered (picked + contiguous)" value={value.zone.zones} onChange={zones => setZone({ zones })} />
+          <AmountInput label="Zones covered (picked + contiguous)" value={value.zone.zones} onChange={zones => setZone({ zones })} />
           <label style={e.field}>Zone aspect (blank = none)
             <input style={e.input} value={value.zone.aspect ?? ""} placeholder={`e.g. "Thick Mist"`}
               onChange={ev => setZone({ aspect: ev.target.value || null })} />
@@ -332,7 +282,7 @@ export default function JutsuEffectsEditor({ value, onChange, skillNames }: Prop
           {value.zone.aspect && (
             <div style={e.row}>
               <div style={{ flex: 2 }}>
-                <FormulaInput label="Free tags for the caster" value={value.zone.tags} onChange={tags => setZone({ tags })} />
+                <AmountInput label="Free tags for the caster" value={value.zone.tags} onChange={tags => setZone({ tags })} />
               </div>
               <label style={e.field}>Tags
                 <select style={e.select} value={value.zone.refresh}
@@ -360,43 +310,18 @@ export default function JutsuEffectsEditor({ value, onChange, skillNames }: Prop
                 </label>
                 <button style={e.remove} onClick={() => setZone({ border: null })}>✕</button>
               </div>
-              <FormulaInput label="Border" value={value.zone.border} onChange={border => setZone({ border })} />
+              <AmountInput label="Border" value={value.zone.border} onChange={border => setZone({ border })} />
             </>
           ) : (
             <button style={{ ...e.add, alignSelf: "flex-start" }} onClick={() => setZone({ border: formula() })}>+ Raise borders (Wind Wall)</button>
           )}
 
-          {value.zone.buffs.map((b, i) => (
-            <div key={i} style={{ ...e.card, borderColor: b.negative ? "#3A2420" : "#2A3A34" }}>
-              <div style={e.cardHead}>
-                <select style={e.select} value={b.negative ? "neg" : "pos"} onChange={ev => setZoneBuff(i, { negative: ev.target.value === "neg" })}>
-                  <option value="pos">Buff (+)</option>
-                  <option value="neg">Debuff (−)</option>
-                </select>
-                <select style={e.select} value={b.element !== null ? "element" : "skills"}
-                  onChange={ev => setZoneBuff(i, ev.target.value === "element" ? { element: "Fire", skills: [] } : { element: null })}>
-                  <option value="skills">to skills</option>
-                  <option value="element">to an element</option>
-                </select>
-                <span style={e.muted}>for everyone inside</span>
-                <button style={e.remove} onClick={() => value.zone && setZone({ buffs: value.zone.buffs.filter((_, j) => j !== i) })}>✕</button>
-              </div>
-              {b.element !== null ? (
-                <label style={e.field}>Element
-                  <select style={e.select} value={b.element} onChange={ev => setZoneBuff(i, { element: ev.target.value })}>
-                    {ELEMENTS.map(el => <option key={el}>{el}</option>)}
-                  </select>
-                </label>
-              ) : (
-                <SkillList value={b.skills} onChange={skills => setZoneBuff(i, { skills })} skillNames={skillNames} />
-              )}
-              <FormulaInput label="Amount" value={b.formula} onChange={f => setZoneBuff(i, { formula: f })} />
-            </div>
+          {value.zone.buffs.map((_, i) => (
+            <BonusEditor key={i} {...buffAt(value.zone!.buffs, i, buffs => setZone({ buffs }))} skillNames={skillNames}
+              sign elements whoText="for everyone inside" />
           ))}
           <div style={e.row}>
-            <button style={e.add} onClick={() => value.zone && setZone({ buffs: [...value.zone.buffs, {
-              skills: [], element: null, formula: formula(), negative: true, alt: null, altLabel: null, who: "zone",
-            }] })}>+ Buff / debuff inside</button>
+            <button style={e.add} onClick={() => value.zone && setZone({ buffs: [...value.zone.buffs, newBuff({ negative: true, who: "zone" })] })}>+ Buff / debuff inside</button>
             {value.zone.buffs.length > 0 && (
               <label style={e.check}>
                 <input type="checkbox" checked={value.zone.sparesCaster} onChange={ev => setZone({ sparesCaster: ev.target.checked })} />
@@ -408,7 +333,7 @@ export default function JutsuEffectsEditor({ value, onChange, skillNames }: Prop
           {value.zone.hazardStress ? (
             <div style={e.row}>
               <div style={{ flex: 1 }}>
-                <FormulaInput label="Stress to everyone inside, end of each round (ignores armor)" value={value.zone.hazardStress}
+                <AmountInput label="Stress to everyone inside, end of each round (ignores armor)" value={value.zone.hazardStress}
                   onChange={hazardStress => setZone({ hazardStress })} />
               </div>
               <button style={e.remove} onClick={() => setZone({ hazardStress: null })}>✕</button>
@@ -418,7 +343,7 @@ export default function JutsuEffectsEditor({ value, onChange, skillNames }: Prop
             <>
               <div style={e.row}>
                 <div style={{ flex: 1 }}>
-                  <FormulaInput label="Attack each round: level + …" value={value.zone.hazardAttack}
+                  <AmountInput label="Attack each round: level + …" value={value.zone.hazardAttack}
                     onChange={hazardAttack => setZone({ hazardAttack })} />
                 </div>
                 <button style={e.remove} onClick={() => setZone({ hazardAttack: null, hazardDefence: null })}>✕</button>
@@ -485,9 +410,7 @@ export default function JutsuEffectsEditor({ value, onChange, skillNames }: Prop
       )}
 
       <div style={e.addRow}>
-        <button style={e.add} onClick={() => set({ buffs: [...value.buffs, {
-          skills: [], element: null, formula: formula(), negative: false, alt: null, altLabel: null, who: "target",
-        }] })}>+ Buff / debuff</button>
+        <button style={e.add} onClick={() => set({ buffs: [...value.buffs, newBuff()] })}>+ Buff / debuff</button>
         {!value.powerUp && (
           <button style={e.add} onClick={() => set({ powerUp: {
             aspect: "", tags: formula(), maxPerRoll: 1, skills: [], refresh: "once", share: "self", zoneBound: false,
@@ -517,96 +440,3 @@ export default function JutsuEffectsEditor({ value, onChange, skillNames }: Prop
     </div>
   );
 }
-
-export function FormulaInput({ label, value, onChange, allowArmor = false }: {
-  label: string; value: EffectFormula; onChange: (f: EffectFormula) => void; allowArmor?: boolean;
-}) {
-  return (
-    <div style={e.row}>
-      <label style={e.field}>{label}
-        <select style={e.select} value={value.kind} onChange={ev => onChange({ ...value, kind: ev.target.value as EffectFormula["kind"] })}>
-          <option value="effect">k × Effect</option>
-          <option value="level">level ÷ k</option>
-          <option value="ab">k × AB (of the level)</option>
-          <option value="flat">flat k</option>
-          {(allowArmor || value.kind === "armor") && <option value="armor">k × current armor</option>}
-        </select>
-      </label>
-      <label style={{ ...e.field, flex: "0 0 70px" }}>k
-        <input style={e.input} type="number" step="any" value={value.k}
-          onChange={ev => onChange({ ...value, k: parseFloat(ev.target.value) || 0 })} />
-      </label>
-      <label style={{ ...e.field, flex: "0 0 90px" }}>Round
-        <select style={e.select} value={value.round} onChange={ev => onChange({ ...value, round: ev.target.value as EffectFormula["round"] })}>
-          <option value="up">up</option>
-          <option value="down">down</option>
-        </select>
-      </label>
-    </div>
-  );
-}
-
-export function SkillList({ value, onChange, skillNames }: { value: string[]; onChange: (v: string[]) => void; skillNames: string[] }) {
-  return (
-    <div style={e.chips}>
-      {value.map(t => (
-        <span key={t} style={e.chip}>
-          {describeSkills([t])}
-          <button style={e.chipX} onClick={() => onChange(value.filter(x => x !== t))}>✕</button>
-        </span>
-      ))}
-      <select style={{ ...e.select, width: "auto" }} value=""
-        onChange={ev => { if (ev.target.value && !value.includes(ev.target.value)) onChange([...value, ev.target.value]); }}>
-        <option value="">+ add skill / group</option>
-        <optgroup label="Groups">
-          {SKILL_GROUPS.map(g => <option key={g.token} value={g.token}>{g.label}</option>)}
-        </optgroup>
-        <optgroup label="Skills">
-          {skillNames.map(n => <option key={n} value={n}>{n}</option>)}
-        </optgroup>
-      </select>
-    </div>
-  );
-}
-
-const mono = "'IBM Plex Mono', monospace";
-const cond = "'Barlow Condensed', sans-serif";
-
-const e: Record<string, React.CSSProperties> = {
-  wrap: { display: "flex", flexDirection: "column", gap: "0.6rem" },
-  muted: { fontSize: "12px", color: "#8C8A7E", margin: 0 },
-  card: {
-    display: "flex", flexDirection: "column", gap: "0.45rem", padding: "0.6rem",
-    background: "#15151A", border: "1px solid #2A2A30", borderRadius: "4px",
-  },
-  cardHead: { display: "flex", gap: "0.4rem", alignItems: "center", flexWrap: "wrap" },
-  cardTitle: { fontFamily: cond, fontSize: "15px", color: "#B08D57", flex: 1 },
-  row: { display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "flex-end" },
-  field: { display: "flex", flexDirection: "column", gap: "2px", fontSize: "11px", color: "#8C8A7E", flex: 1, minWidth: "120px" },
-  label: { fontSize: "11px", color: "#8C8A7E" },
-  check: { display: "flex", alignItems: "center", gap: "0.4rem", fontSize: "12px", color: "#E8E3D3" },
-  select: {
-    background: "#1C1C22", border: "1px solid #3A3A40", borderRadius: "3px", color: "#E8E3D3",
-    fontSize: "12px", padding: "4px 6px",
-  },
-  input: {
-    background: "#1C1C22", border: "1px solid #3A3A40", borderRadius: "3px", color: "#E8E3D3",
-    fontSize: "12px", padding: "4px 6px", fontFamily: mono,
-  },
-  summary: { fontFamily: mono, fontSize: "11px", color: "#5CA88A" },
-  chips: { display: "flex", flexWrap: "wrap", gap: "4px", alignItems: "center" },
-  chip: {
-    display: "inline-flex", alignItems: "center", gap: "4px", background: "#2A2418", border: "1px solid #B08D57",
-    borderRadius: "10px", fontSize: "11px", color: "#E8E3D3", padding: "2px 8px",
-  },
-  chipX: { background: "transparent", border: "none", color: "#8C8A7E", cursor: "pointer", fontSize: "10px", padding: 0 },
-  remove: {
-    marginLeft: "auto", background: "transparent", border: "1px solid #3A3A40", borderRadius: "3px",
-    color: "#8C8A7E", cursor: "pointer", fontSize: "11px", padding: "2px 6px",
-  },
-  addRow: { display: "flex", gap: "0.4rem", flexWrap: "wrap" },
-  add: {
-    background: "transparent", border: "1px solid #B08D57", borderRadius: "3px", color: "#B08D57",
-    fontFamily: cond, fontSize: "13px", padding: "3px 10px", cursor: "pointer",
-  },
-};

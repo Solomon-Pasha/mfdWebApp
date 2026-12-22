@@ -255,7 +255,15 @@ public sealed class StuntsController : ControllerBase
 
         // Effect: buffs stay in the BuffDef shape; combination checks.
         var effectNode = request.Effect ?? new JsonObject();
-        var effect = effectNode.Deserialize<StuntEffect>(StuntRules.Json) ?? new StuntEffect();
+        StuntEffect effect;
+        try
+        {
+            effect = JsonNulls.Strip(effectNode.DeepClone()).Deserialize<StuntEffect>(StuntRules.Json) ?? new StuntEffect();
+        }
+        catch (JsonException e)
+        {
+            return BadRequest(new { message = $"The stunt's effect isn't in the expected shape (at {e.Path})." });
+        }
         var combo = StuntRules.CheckCombination(effect, request.XpCost,
             id => _db.Jutsu.AsNoTracking().Where(j => j.Id == id).Select(j => j.Element.ToString()).FirstOrDefault());
         if (combo is { } c) return Rule(c.Reason, c.Message);

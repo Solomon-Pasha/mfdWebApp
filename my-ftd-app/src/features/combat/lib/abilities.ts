@@ -18,11 +18,14 @@
 //   Defence   can be rolled against a combat attack, or role:Defensive
 // ---------------------------------------------------------------------------
 
+import { signed } from "../../../shared/bonus/format";
 import type {
   AbilityJutsu, AbilityProfile, AbilitySkill, ActiveBuff, AttackKind, CombatEffectsSpec, CombatEntity, CombatSession, CombatZone, EffectFormula, EntityAbilities,
   MovementDef, RollMod,
 } from "./types";
 import { jutsuMoveCost } from "../board/movement";
+import { clampAmount, clampDurability } from "../../../shared/amounts";
+import { aspectBonusForRank } from "../../skills/lib/skillData";
 
 export type AbilityGroup = "attack" | "maneuver" | "sprint" | "buff" | "defence";
 
@@ -121,12 +124,12 @@ export function rangeAt(p: AbilityProfile, effect: number): number {
 
 /** Durability of the object the jutsu makes at an Effect — mirrors
  *  AbilityProfile.DurabilityAt (formula on the caster's level, else the
- *  per-Effect table, else fixed boxes; never below 1). */
+ *  per-Effect table, else fixed boxes; 1 to MAX_DURABILITY). */
 export function durabilityAt(p: AbilityProfile, effect: number): number {
   const d = p.durabilityFormula ? evalFormula(p.durabilityFormula, effect, p.rank)
     : p.durabilityByEffect?.length ? p.durabilityByEffect[effectIndex(p, effect, p.durabilityByEffect.length)]
     : p.durability ?? 0;
-  return Math.max(1, d);
+  return clampDurability(d);
 }
 
 export function weaponAt(p: AbilityProfile, effect: number): number {
@@ -178,15 +181,13 @@ export function advRollMods(mods: RollMod[] | undefined, effect: number, level: 
     if (m.conditional && !condition) continue;
     const v = Math.abs(evalFormula(m.formula, effect, level)) * (m.negative ? -1 : 1);
     total += v;
-    parts.push(`${m.label} ${v >= 0 ? "+" : ""}${v}`);
+    parts.push(`${m.label} ${signed(v)}`);
   }
   return { total, parts };
 }
 
-/** Aspect Bonus: +1 per 10 levels, starting at 1. */
-export function ab(rank: number): number {
-  return 1 + Math.floor(Math.max(0, rank) / 10);
-}
+/** Aspect Bonus: +1 per 10 levels, starting at 1 (one formula: skillData.ts). */
+export const ab = aspectBonusForRank;
 
 // ── Buffs (rules: Ninjutsu → Skill Bonus / Penalty; Buff Stacking) ─────────
 
@@ -238,11 +239,22 @@ export function buffValue(b: ActiveBuff, holder: CombatEntity): number {
 
 export function describeBuff(b: ActiveBuff, holder: CombatEntity): string {
   const v = buffValue(b, holder);
-  return `${b.sourceName} ${v >= 0 ? "+" : ""}${v}${b.useAlt && b.altLabel ? ` (${b.altLabel})` : ""}`;
+  return `${b.sourceName} ${signed(v)}${b.useAlt && b.altLabel ? ` (${b.altLabel})` : ""}`;
 }
 
 export function buffTargetText(b: { skills: string[]; element: string | null }): string {
   return b.element ? `${b.element} rolls` : describeSkills(b.skills);
+}
+
+/** "+2×Effect to melee skills for everyone in the zone · +AB while moving". */
+export function describeBonus(b: {
+  skills: string[]; element?: string | null; formula: EffectFormula; negative?: boolean;
+  alt?: EffectFormula | null; altLabel?: string | null; who?: string;
+}): string {
+  const sign = b.negative ? "−" : "+";
+  return `${sign}${describeFormula(b.formula)} to ${buffTargetText({ skills: b.skills, element: b.element ?? null })}`
+    + (b.who === "zone" ? " for everyone in the zone" : "")
+    + (b.alt ? ` · ${sign}${describeFormula(b.alt)} ${b.altLabel ?? ""}` : "");
 }
 
 /** Net buff on a roll of `p`: the strongest buff plus every debuff.
@@ -267,7 +279,7 @@ export function evalFormula(f: EffectFormula, effect: number, level: number): nu
     case "armor": v = 0; break;
     default:      v = f.k * effect;
   }
-  return f.round === "down" ? Math.floor(v) : Math.ceil(v - 1e-9);
+  return clampAmount(f.round === "down" ? Math.floor(v) : Math.ceil(v - 1e-9));
 }
 
 export function describeFormula(f: EffectFormula): string {

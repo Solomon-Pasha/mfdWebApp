@@ -295,7 +295,7 @@ public sealed class ActiveBuff
         if (LinkedArmorId is not null)
         {
             var a = holder.Armors.FirstOrDefault(x => x.Id == LinkedArmorId);
-            int v = a is null ? 0 : (int)Math.Ceiling(a.Rating * ArmorK - 1e-9);
+            int v = a is null ? 0 : Amounts.Clamp(Math.Ceiling(a.Rating * ArmorK - 1e-9));
             return Bonus < 0 ? -v : v;
         }
         return UseAlt && AltBonus is int alt ? alt : Bonus;
@@ -421,7 +421,7 @@ public sealed class CombatEntity
     public (int Total, List<string> Parts) BuffTotal(AbilityProfile ability)
     {
         var terms = BuffTerms(ability);
-        return (terms.Sum(t => t.Value), terms.Select(t => $"{t.Label} {t.Value:+0;-0}").ToList());
+        return (Amounts.Sum(terms.Select(t => t.Value)), terms.Select(t => $"{t.Label} {t.Value:+0;-0}").ToList());
     }
 
     /// <summary>The buffs and debuffs on a roll (same stacking as

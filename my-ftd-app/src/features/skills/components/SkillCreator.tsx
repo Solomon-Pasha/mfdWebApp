@@ -10,10 +10,12 @@
 
 import { useEffect, useState } from "react";
 import { SKILL_CATEGORIES } from "../lib/skillData";
-import { SKILL_TAGS } from "../../../shared/tags";
+import { parseMultiplier } from "../lib/createSkill";
+import { SKILL_TAGS, parseTags } from "../../../shared/tags";
 import TagSelector from "../../../shared/TagSelector";
 import PrerequisitesEditor, { cleanPrerequisites } from "../../stunts/components/PrerequisitesEditor";
 import { EMPTY_PREREQUISITES, parsePrerequisites, type StuntPrerequisites } from "../../stunts/lib/stunts";
+import { api } from "../../../shared/api";
 
 interface SkillCreatorProps {
   apiBaseUrl?: string;
@@ -66,11 +68,7 @@ export default function SkillCreator({
     setLoading(true);
     setLoadError(null);
 
-    fetch(`${apiBaseUrl}/skills/${skillId}`)
-      .then(async (r) => {
-        if (!r.ok) throw new Error(`Server responded with ${r.status}`);
-        return r.json();
-      })
+    api(`${apiBaseUrl}/skills/${skillId}`)
       .then((skill) => {
         if (cancelled) return;
         setName(skill.name ?? "");
@@ -79,10 +77,7 @@ export default function SkillCreator({
         setDescription(skill.description ?? "");
         setIsCanonical(Boolean(skill.isCanonical));
         setPrereqs(parsePrerequisites(skill.prerequisitesJson));
-        try {
-          const parsedTags = JSON.parse(skill.tagsJson ?? "[]");
-          setTags(Array.isArray(parsedTags) ? parsedTags : []);
-        } catch { setTags([]); }
+        setTags(parseTags(skill.tagsJson));
         const preset = presetForMultiplier(skill.costMultiplier ?? 1.0);
         setMultiplierPreset(preset);
         setCustomMultiplier(String(skill.costMultiplier ?? 1.0));
@@ -99,7 +94,7 @@ export default function SkillCreator({
 
   const isCustomMultiplier = multiplierPreset === -1;
   const effectiveMultiplier = isCustomMultiplier
-    ? parseFloat(customMultiplier) || 1.0
+    ? parseMultiplier(customMultiplier) // null = not a usable number; refused on save, never turned into 1×
     : multiplierPreset;
 
   // Clear success message after 3 seconds.
@@ -114,8 +109,8 @@ export default function SkillCreator({
     setSuccessName(null);
 
     if (!name.trim()) { setError("Skill name is required."); return; }
-    if (effectiveMultiplier <= 0 || isNaN(effectiveMultiplier)) {
-      setError("Cost multiplier must be a positive number.");
+    if (effectiveMultiplier === null) {
+      setError("The XP multiplier must be a number above 0, such as 1.5.");
       return;
     }
 
@@ -134,18 +129,7 @@ export default function SkillCreator({
       const url = isEditMode ? `${apiBaseUrl}/skills/${skillId}` : `${apiBaseUrl}/skills`;
       const method = isEditMode ? "PUT" : "POST";
 
-      const response = await fetch(url, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-
-      if (!response.ok) {
-        const body = await response.json().catch(() => null);
-        throw new Error(body?.message ?? `Server responded with ${response.status}`);
-      }
-
-      const saved = await response.json();
+      const saved = await api(url, { method, body: payload });
       setSuccessName(saved.name);
 
       if (isEditMode) {
@@ -218,8 +202,8 @@ export default function SkillCreator({
         </h2>
         {!isEditMode && (
           <p style={styles.subtitle}>
-            New skills appear immediately in character builders and the skill
-            dropdown once created. Canonical skills (from the rules doc) are
+            To put a new skill on a character, open the character and add it
+            under "Custom & bloodline skills". Canonical skills (from the rules doc) are
             seeded automatically on server start and don't need adding here.
           </p>
         )}
@@ -269,9 +253,8 @@ export default function SkillCreator({
             {isCustomMultiplier && (
               <input
                 style={{ ...styles.input, marginTop: "0.5rem" }}
-                type="number"
-                min="0.1"
-                step="0.1"
+                type="text"
+                inputMode="decimal"
                 placeholder="e.g. 1.5"
                 value={customMultiplier}
                 onChange={(e) => setCustomMultiplier(e.target.value)}
@@ -321,7 +304,7 @@ export default function SkillCreator({
           <span style={styles.previewMeta}>
             {SKILL_CATEGORIES.find((c) => c.id === category)?.label ?? category}
             {" · "}
-            {effectiveMultiplier === 1 ? "Normal cost" : `${effectiveMultiplier}× cost`}
+            {effectiveMultiplier === null ? "cost multiplier missing" : effectiveMultiplier === 1 ? "Normal cost" : `${effectiveMultiplier}× cost`}
           </span>
         </div>
 

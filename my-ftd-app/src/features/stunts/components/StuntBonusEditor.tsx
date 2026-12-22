@@ -9,17 +9,46 @@
 // skill, its targets and an optional cap. Groups add up, except groups with
 // the same stack name (only the largest counts — Chūnin Combat Training
 // replaces Genin's). A condition makes the group display-only.
+// Targets can be skill names, a skill category ("category:combat" — every
+// combat skill) or a tag ("tag:elem:Fire" — Fire jutsu; "tag:role:Combat"
+// — anything with that tag). Jutsu only match tags / elements; "the target
+// itself" as a source then means the jutsu's level.
 // Combat adds the result to rolls of the target skill (not to its AB):
 // StuntBonusCalc in Models/Stunts.cs, applied in CombatController.
+// Built from the shared bonus inputs (shared/bonus/BonusEditor.tsx).
 // A preview row shows the result for sample ranks.
 // ---------------------------------------------------------------------------
 
 import { useState } from "react";
 import { f } from "./PrerequisitesEditor";
+import { AmountInput, SignSelect, TargetChips, type OptionGroup } from "../../../shared/bonus/BonusEditor";
+import { ALL_TAGS } from "../../../shared/tags";
+import { SKILL_CATEGORIES } from "../../skills/lib/skillData";
 import {
-  describeBonusGroup, stuntBonusesFor,
-  type StuntBonusGroup, type StuntBonusTerm,
+  TARGET_CATEGORY, TARGET_TAG, describeBonusGroup, describeTarget, stuntBonusesFor,
+  type BonusSubject, type StuntBonusGroup, type StuntBonusTerm,
 } from "../lib/stunts";
+import { NATURE_ELEMENTS } from "../../../shared/elements";
+
+const TERM_KINDS = [
+  { value: "flat", label: "flat k" },
+  { value: "level", label: "k × skill level" },
+  { value: "ab", label: "k × skill AB" },
+];
+
+/** Tags a bonus can target (elements are listed on their own). */
+const TARGET_TAGS = ALL_TAGS.filter((t) => t.appliesTo.some((a) => a === "skill" || a === "jutsu") && !t.id.startsWith("elem:"));
+const TARGET_GROUPS: OptionGroup[] = [
+  { label: "Every skill in a category", options: SKILL_CATEGORIES.map((c) => ({ value: `${TARGET_CATEGORY}${c.id}`, label: `${c.label} skills` })) },
+  {
+    label: "Jutsu of an element",
+    options: NATURE_ELEMENTS.map((el) => ({ value: `${TARGET_TAG}elem:${el}`, label: `${el} jutsu` })),
+  },
+  ...[...new Set(TARGET_TAGS.map((t) => t.group))].map((g) => ({
+    label: `Tagged: ${g}`,
+    options: TARGET_TAGS.filter((t) => t.group === g).map((t) => ({ value: `${TARGET_TAG}${t.id}`, label: `${t.label} (${t.id})` })),
+  })),
+];
 
 interface Props {
   value: StuntBonusGroup[];
@@ -67,37 +96,24 @@ export default function StuntBonusEditor({ value, onChange, skillNames }: Props)
 
             {g.terms.map((t, ti) => (
               <div key={ti} style={{ ...f.row, borderTop: "1px solid #2A2A30", paddingTop: "0.4rem" }}>
-                <label style={{ ...f.field, flex: "0 0 60px" }}>Sign
-                  <select style={f.input} value={t.negative ? "-" : "+"} onChange={(e) => setTerm(ti, { negative: e.target.value === "-" })}>
-                    <option value="+">+</option>
-                    <option value="-">−</option>
-                  </select>
-                </label>
-                <label style={{ ...f.field, flex: "0 0 70px" }}>N
-                  <input style={f.input} type="number" step="any" value={t.k}
-                    onChange={(e) => setTerm(ti, { k: Number(e.target.value) || 0 })} />
-                </label>
-                <label style={{ ...f.field, flex: "0 0 110px" }}>×
-                  <select style={f.input} value={t.basis} onChange={(e) => setTerm(ti, { basis: e.target.value as StuntBonusTerm["basis"] })}>
-                    <option value="flat">flat (N)</option>
-                    <option value="level">skill level</option>
-                    <option value="ab">skill AB</option>
-                  </select>
-                </label>
+                <SignSelect negative={t.negative} onChange={(negative) => setTerm(ti, { negative })} />
+                <AmountInput label="Amount" kinds={TERM_KINDS} rounds={["down", "up", "nearest"]}
+                  value={{ kind: t.basis, k: t.k, round: t.round }}
+                  onChange={(v) => setTerm(ti, {
+                    basis: v.kind as StuntBonusTerm["basis"], k: v.k, round: v.round as StuntBonusTerm["round"],
+                  })} />
                 {t.basis !== "flat" && (
                   <label style={f.field}>of skill
                     <input style={f.input} list="bonus-skill-names" value={t.source ?? ""} placeholder="the target itself"
                       onChange={(e) => setTerm(ti, { source: e.target.value || null })} />
                   </label>
                 )}
-                <label style={{ ...f.field, flex: "0 0 90px" }}>Round
-                  <select style={f.input} value={t.round} onChange={(e) => setTerm(ti, { round: e.target.value as StuntBonusTerm["round"] })}>
-                    <option value="down">down</option>
-                    <option value="up">up</option>
-                    <option value="nearest">nearest</option>
-                  </select>
-                </label>
-                <TargetsInput value={t.targets} onChange={(targets) => setTerm(ti, { targets })} />
+                <div style={{ ...f.field, flex: "1 1 100%" }}>
+                  to skill(s)
+                  <TargetChips value={t.targets} onChange={(targets) => setTerm(ti, { targets })} describe={describeTarget}
+                    groups={TARGET_GROUPS} placeholder="+ category / element / tag"
+                    freeText={{ list: "bonus-skill-names", placeholder: "+ skill (Enter)" }} />
+                </div>
                 <label style={f.check}>
                   <input type="checkbox" checked={!!t.cap}
                     onChange={(e) => setTerm(ti, { cap: e.target.checked ? { k: 1, skill: null, applies: "total" } : null })} />
@@ -140,29 +156,21 @@ export default function StuntBonusEditor({ value, onChange, skillNames }: Props)
   );
 }
 
-/** Target skill chips with a datalist input (Enter or pick to add). */
-function TargetsInput({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
-  const add = (v: string) => { if (v && !value.includes(v)) onChange([...value, v]); };
-  return (
-    <div style={{ ...f.field, flex: 3 }}>
-      to skill(s)
-      <div style={f.chips}>
-        {value.map((n) => (
-          <span key={n} style={f.chip}>{n}
-            <button style={f.chipX} onClick={() => onChange(value.filter((x) => x !== n))}>✕</button>
-          </span>
-        ))}
-        <input style={{ ...f.input, width: "150px" }} list="bonus-skill-names" placeholder="+ skill (Enter)"
-          onKeyDown={(e) => {
-            const el = e.target as HTMLInputElement;
-            if (e.key === "Enter" && el.value.trim()) { add(el.value.trim()); el.value = ""; }
-          }} />
-      </div>
-    </div>
-  );
+/** A sample subject for a target token: a skill by name, a skill of that
+ *  category, a jutsu of that element, or something carrying that tag. */
+function sampleSubject(token: string, rank: number): BonusSubject {
+  const t = token.trim();
+  if (t.startsWith(TARGET_CATEGORY)) return { name: describeTarget(t), kind: "skill", rank, category: t.slice(TARGET_CATEGORY.length) };
+  if (t.startsWith(TARGET_TAG)) {
+    const tag = t.slice(TARGET_TAG.length);
+    return tag.startsWith("elem:")
+      ? { name: describeTarget(t), kind: "jutsu", rank, element: tag.slice(5), tags: [tag] }
+      : { name: describeTarget(t), kind: "skill", rank, tags: [tag] };
+  }
+  return { name: t, kind: "skill", rank };
 }
 
-/** Try the group on sample ranks for every skill it mentions. */
+/** Try the group on sample ranks for every skill / target it mentions. */
 function Preview({ group }: { group: StuntBonusGroup }) {
   const skills = [...new Set(group.terms.flatMap((t) => [...t.targets, t.source ?? "", t.cap?.skill ?? ""]).filter(Boolean))];
   const [ranks, setRanks] = useState<Record<string, number>>({});
@@ -173,10 +181,10 @@ function Preview({ group }: { group: StuntBonusGroup }) {
     <div style={{ ...f.row, alignItems: "center" }}>
       <span style={f.hint}>Try it:</span>
       {skills.map((n) => {
-        const b = stuntBonusesFor(n, effects, rankOf).reduce((a, x) => a + x.value, 0);
+        const b = stuntBonusesFor(sampleSubject(n, rankOf(n)), effects, rankOf).reduce((a, x) => a + x.value, 0);
         return (
-          <label key={n} style={{ ...f.check, fontSize: "11px", color: "#8C8A7E" }}>
-            {n}
+          <label key={n} style={{ ...f.check, fontSize: "11px", color: "#8C8A7E" }} title={n}>
+            {describeTarget(n)}
             <input style={{ ...f.input, width: "52px", padding: "2px 4px" }} type="number" value={rankOf(n)}
               onChange={(e) => setRanks({ ...ranks, [n]: Number(e.target.value) || 0 })} />
             {group.terms.some((t) => t.targets.includes(n)) && (

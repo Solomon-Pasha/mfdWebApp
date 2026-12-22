@@ -9,8 +9,9 @@
 // Consequence. The server checks the result fits before applying anything.
 // ---------------------------------------------------------------------------
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { CombatEntity, PendingStress, Severity } from "../lib/types";
+import DialogFrame from "./DialogFrame";
 
 const SEVERITIES: { sev: Severity; reduce: number; example: string }[] = [
   { sev: "Mild",     reduce: 2, example: "Black Eye" },
@@ -47,11 +48,6 @@ export default function StressDialog({ entity, pending, onSubmit, onClose }: Str
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
 
   const reduce = SEVERITIES.filter(x => picked[x.sev]).reduce((n, x) => n + x.reduce, 0);
   const remaining = Math.max(0, pending.amount - reduce);
@@ -78,64 +74,58 @@ export default function StressDialog({ entity, pending, onSubmit, onClose }: Str
   }
 
   return (
-    <div style={d.backdrop} onPointerDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div style={d.dialog} role="dialog" aria-label="Resolve stress">
-        <div style={d.header}>
-          <span style={d.title}>{entity.name}: {pending.amount} {pending.track.toLowerCase()} stress</span>
-          <button style={d.close} onClick={onClose} aria-label="Close">✕</button>
-        </div>
+    <DialogFrame title={<>{entity.name}: {pending.amount} {pending.track.toLowerCase()} stress</>} label="Resolve stress" onClose={onClose} tone="danger">
 
-        <div style={d.boxes} aria-label="Stress track">
-          {track.filled.map((f, i) => (
-            <span key={i} style={{ ...d.box, ...(f ? d.boxFilled : {}) }}>{i + 1}</span>
-          ))}
-        </div>
-        <p style={d.muted}>
-          That's more than the {track.boxCount}-box track can take. Take consequences until the rest fits,
-          or be Taken Out.
-        </p>
-
-        {SEVERITIES.map(x => {
-          const taken = used.has(x.sev);
-          return (
-            <div key={x.sev} style={{ ...d.sevRow, opacity: taken ? 0.4 : 1 }}>
-              <label style={d.inline}>
-                <input
-                  type="checkbox" disabled={taken} checked={picked[x.sev]}
-                  onChange={e => setPicked(p => ({ ...p, [x.sev]: e.target.checked }))}
-                />
-                <span style={d.sevName}>{x.sev}</span>
-                <span style={d.muted}>−{x.reduce}{taken ? " · slot in use" : ""}</span>
-              </label>
-              {picked[x.sev] && (
-                <input
-                  style={d.input} placeholder={`e.g. "${x.example}"`} value={text[x.sev]} autoFocus
-                  onChange={e => setText(t => ({ ...t, [x.sev]: e.target.value }))}
-                />
-              )}
-            </div>
-          );
-        })}
-
-        <p style={{ ...d.status, color: ok ? "#5CA88A" : "#D9A44A" }}>
-          {remaining === 0 ? "All stress absorbed by consequences."
-            : ok ? `${remaining} stress left — fits on the track.`
-            : `${remaining} stress left — still doesn't fit.`}
-        </p>
-        {error && <p style={d.error}>{error}</p>}
-
-        <div style={d.footer}>
-          <button style={d.takeOut} disabled={busy} onClick={() => submit(true)}>Taken Out</button>
-          <button
-            style={{ ...d.primary, ...(ok && namesOk && !busy ? {} : d.disabled) }}
-            disabled={!ok || !namesOk || busy}
-            onClick={() => submit(false)}
-          >
-            Take consequences
-          </button>
-        </div>
+      <div style={d.boxes} aria-label="Stress track">
+        {track.filled.map((f, i) => (
+          <span key={i} style={{ ...d.box, ...(f ? d.boxFilled : {}) }}>{i + 1}</span>
+        ))}
       </div>
-    </div>
+      <p style={d.muted}>
+        That's more than the {track.boxCount}-box track can take. Take consequences until the rest fits,
+        or be Taken Out.
+      </p>
+
+      {SEVERITIES.map(x => {
+        const taken = used.has(x.sev);
+        return (
+          <div key={x.sev} style={{ ...d.sevRow, opacity: taken ? 0.4 : 1 }}>
+            <label style={d.inline}>
+              <input
+                type="checkbox" disabled={taken} checked={picked[x.sev]}
+                onChange={e => setPicked(p => ({ ...p, [x.sev]: e.target.checked }))}
+              />
+              <span style={d.sevName}>{x.sev}</span>
+              <span style={d.muted}>−{x.reduce}{taken ? " · slot in use" : ""}</span>
+            </label>
+            {picked[x.sev] && (
+              <input
+                style={d.input} placeholder={`e.g. "${x.example}"`} value={text[x.sev]} autoFocus
+                onChange={e => setText(t => ({ ...t, [x.sev]: e.target.value }))}
+              />
+            )}
+          </div>
+        );
+      })}
+
+      <p style={{ ...d.status, color: ok ? "#5CA88A" : "#D9A44A" }}>
+        {remaining === 0 ? "All stress absorbed by consequences."
+          : ok ? `${remaining} stress left — fits on the track.`
+          : `${remaining} stress left — still doesn't fit.`}
+      </p>
+      {error && <p style={d.error}>{error}</p>}
+
+      <div style={d.footer}>
+        <button style={d.takeOut} disabled={busy} onClick={() => submit(true)}>Taken Out</button>
+        <button
+          style={{ ...d.primary, ...(ok && namesOk && !busy ? {} : d.disabled) }}
+          disabled={!ok || !namesOk || busy}
+          onClick={() => submit(false)}
+        >
+          Take consequences
+        </button>
+      </div>
+    </DialogFrame>
   );
 }
 
@@ -143,21 +133,6 @@ const mono = "'IBM Plex Mono', monospace";
 const cond = "'Barlow Condensed', sans-serif";
 
 const d: Record<string, React.CSSProperties> = {
-  backdrop: {
-    position: "fixed", inset: 0, background: "rgba(10, 10, 12, 0.45)", zIndex: 310,
-    display: "flex", alignItems: "center", justifyContent: "center",
-  },
-  dialog: {
-    width: "340px", maxWidth: "calc(100vw - 32px)", display: "flex", flexDirection: "column", gap: "0.5rem",
-    background: "#1C1C22", border: "1px solid #5A2420", borderRadius: "6px", padding: "0.9rem",
-    boxShadow: "0 12px 32px rgba(0,0,0,0.6)", fontFamily: "'IBM Plex Sans', sans-serif", color: "#E8E3D3",
-  },
-  header: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" },
-  title: { fontFamily: cond, fontSize: "18px", color: "#D94A4A" },
-  close: {
-    background: "transparent", border: "1px solid #3A3A40", borderRadius: "3px", color: "#8C8A7E",
-    cursor: "pointer", fontSize: "12px", padding: "2px 5px",
-  },
   boxes: { display: "flex", gap: "4px" },
   box: {
     width: "22px", height: "22px", display: "flex", alignItems: "center", justifyContent: "center",

@@ -33,10 +33,13 @@ import { STUNT_TAGS } from "../../../shared/tags";
 import { useSkills } from "../../skills/lib/useSkills";
 import type { BuffDef } from "../../combat/lib/types";
 import {
-  EMPTY_PREREQUISITES, JUTSU_ELEMENTS, STUNT_CATEGORIES, STUNT_TAG, combinationCost,
+  EMPTY_PREREQUISITES, STUNT_CATEGORIES, STUNT_TAG, combinationCost,
   missingComboPairs, normaliseStunt, parsePrerequisites, useStunts,
   type CombinationPart, type Stunt, type StuntBonusGroup, type StuntPrerequisites,
 } from "../lib/stunts";
+import { useApi } from "../../../shared/useApi";
+import { api, errorText, noticeTone } from "../../../shared/api";
+import { NATURE_ELEMENTS } from "../../../shared/elements";
 
 interface StuntCreatorProps {
   apiBaseUrl?: string;
@@ -50,7 +53,7 @@ export default function StuntCreator({ apiBaseUrl = "/api", stuntId, onSaved }: 
   const isEdit = stuntId !== undefined;
   const { skills } = useSkills(apiBaseUrl);
   const { stunts: registry } = useStunts(apiBaseUrl);
-  const [jutsu, setJutsu] = useState<JutsuOption[]>([]);
+  const { data: jutsu } = useApi<JutsuOption[]>(`${apiBaseUrl}/jutsu`, []);
 
   const [name, setName] = useState("");
   const [category, setCategory] = useState<string>("General");
@@ -74,18 +77,11 @@ export default function StuntCreator({ apiBaseUrl = "/api", stuntId, onSaved }: 
   const skillNames = useMemo(() => skills.map((s) => s.name), [skills]);
 
   useEffect(() => {
-    fetch(`${apiBaseUrl}/jutsu`).then((r) => (r.ok ? r.json() : [])).then(setJutsu).catch(() => {});
-  }, [apiBaseUrl]);
-
-  useEffect(() => {
     if (!isEdit) return;
     let cancelled = false;
-    fetch(`${apiBaseUrl}/stunts/${stuntId}`)
-      .then(async (r) => {
-        if (!r.ok) throw new Error((await r.json().catch(() => null))?.message ?? `Server responded with ${r.status}`);
-        return normaliseStunt(await r.json());
-      })
-      .then((s: Stunt) => {
+    api(`${apiBaseUrl}/stunts/${stuntId}`)
+      .then((raw) => {
+        const s: Stunt = normaliseStunt(raw);
         if (cancelled) return;
         setName(s.name);
         setCategory(s.category);
@@ -101,7 +97,7 @@ export default function StuntCreator({ apiBaseUrl = "/api", stuntId, onSaved }: 
         setBuffs(s.effect.buffs ?? []);
         setBonuses(s.effect.bonuses ?? []);
       })
-      .catch((e) => !cancelled && setNotice({ text: e instanceof Error ? e.message : "Failed to load stunt.", tone: "error" }))
+      .catch((e) => !cancelled && setNotice({ text: errorText(e, "Failed to load stunt."), tone: "error" }))
       .finally(() => !cancelled && setLoading(false));
     return () => { cancelled = true; };
   }, [apiBaseUrl, stuntId, isEdit]);
@@ -142,20 +138,11 @@ export default function StuntCreator({ apiBaseUrl = "/api", stuntId, onSaved }: 
       notes,
     };
     try {
-      const r = await fetch(isEdit ? `${apiBaseUrl}/stunts/${stuntId}` : `${apiBaseUrl}/stunts`, {
-        method: isEdit ? "PUT" : "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!r.ok) {
-        const b = await r.json().catch(() => null);
-        setNotice({ text: b?.message ?? `Server responded with ${r.status}`, tone: r.status === 409 ? "warn" : "error" });
-        return;
-      }
+      await api(isEdit ? `${apiBaseUrl}/stunts/${stuntId}` : `${apiBaseUrl}/stunts`, { method: isEdit ? "PUT" : "POST", body });
       onSaved?.();
       setNotice({ text: "Saved.", tone: "ok" });
     } catch (e) {
-      setNotice({ text: e instanceof Error ? e.message : "Failed to save.", tone: "error" });
+      setNotice({ text: errorText(e, "Failed to save."), tone: noticeTone(e) });
     } finally {
       setSaving(false);
     }
@@ -250,7 +237,7 @@ export default function StuntCreator({ apiBaseUrl = "/api", stuntId, onSaved }: 
                     <label style={{ ...s.field, flex: 2 }}>Element
                       <select style={s.input} value={p.element ?? "Fire"}
                         onChange={(e) => set({ element: e.target.value, label: `${e.target.value}-element ninjutsu` })}>
-                        {JUTSU_ELEMENTS.filter((el) => el !== "None").map((el) => <option key={el} value={el}>{el}</option>)}
+                        {NATURE_ELEMENTS.map((el) => <option key={el} value={el}>{el}</option>)}
                       </select>
                     </label>
                   )}

@@ -69,11 +69,10 @@ public record AllocationResult(
 public static class TechHackingEngine
 {
     // ------------------------------------------------------------------
-    // Aspect Bonus helper (mirrors C# Skills.cs)
+    // Aspect Bonus helper (the formula lives in Models/Skills.cs)
     // ------------------------------------------------------------------
 
-    public static int AspectBonusForRank(int rank) =>
-        (int)Math.Floor(Math.Max(rank, 0) / 10.0) + 1;
+    public static int AspectBonusForRank(int rank) => FatedToDie.Models.Skills.AspectBonusForRank(rank);
 
     // ------------------------------------------------------------------
     // Rolling

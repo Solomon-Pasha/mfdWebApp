@@ -39,4 +39,10 @@
       </PackageReference>
     </ItemGroup>
 
+  <!-- The test project lives in a subfolder; keep its files (and bin/obj) out
+       of this project's default globs. -->
+  <PropertyGroup>
+    <DefaultItemExcludes>$(DefaultItemExcludes);mfdWeb.Tests/**</DefaultItemExcludes>
+  </PropertyGroup>
+
 </Project>

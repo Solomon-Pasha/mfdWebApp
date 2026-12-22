@@ -12,42 +12,25 @@
 // backend restarts.
 // ---------------------------------------------------------------------------
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import type { CombatSummary, CombatSummaryEntity } from "../lib/types";
 import { aspectBonusForRank } from "../../skills/lib/skillData";
+import { useApi } from "../../../shared/useApi";
+import { apiResponse, errorText } from "../../../shared/api";
 
 export default function CombatSummaryPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const [summary, setSummary] = useState<CombatSummary | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { data: summary, error } = useApi<CombatSummary | null>(`/api/combat/${id}/summary`, null);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetch(`/api/combat/${id}/summary`, { credentials: "include" })
-      .then(async (r) => {
-        if (!r.ok) {
-          const b = await r.json().catch(() => null);
-          throw new Error(b?.message ?? `Couldn't load the fight (${r.status}).`);
-        }
-        return r.json();
-      })
-      .then((data: CombatSummary) => !cancelled && setSummary(data))
-      .catch((err) => !cancelled && setError(err instanceof Error ? err.message : "Couldn't load the fight."));
-    return () => {
-      cancelled = true;
-    };
-  }, [id]);
 
   async function downloadLog() {
     setDownloading(true);
     setDownloadError(null);
     try {
-      const r = await fetch(`/api/combat/${id}/log`, { credentials: "include" });
-      if (!r.ok) throw new Error(`Couldn't download the log (${r.status}).`);
+      const r = await apiResponse(`/api/combat/${id}/log`, { fallback: "Couldn't download the log." });
       const blob = await r.blob();
       // Use the server's filename (from Content-Disposition) when it sends one.
       const disposition = r.headers.get("Content-Disposition") ?? "";
@@ -62,7 +45,7 @@ export default function CombatSummaryPage() {
       a.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
-      setDownloadError(err instanceof Error ? err.message : "Couldn't download the log.");
+      setDownloadError(errorText(err, "Couldn't download the log."));
     } finally {
       setDownloading(false);
     }

@@ -109,16 +109,26 @@ public sealed class RequireAuthFilter : Microsoft.AspNetCore.Mvc.Filters.IAction
 }
 
 /// <summary>
-/// Like RequireAuthFilter but also checks IsAdmin.
+/// Like RequireAuthFilter (401) but also checks IsAdmin (403).
 /// </summary>
 public sealed class RequireAdminFilter : Microsoft.AspNetCore.Mvc.Filters.IActionFilter
 {
     public void OnActionExecuting(Microsoft.AspNetCore.Mvc.Filters.ActionExecutingContext context)
     {
         var user = SessionMiddleware.GetUser(context.HttpContext);
-        if (user is null || !user.IsAdmin)
+        // Not ForbidResult: that needs an ASP.NET authentication scheme, and
+        // this app uses its own session middleware.
+        if (user is null)
         {
-            context.Result = new Microsoft.AspNetCore.Mvc.ForbidResult();
+            context.Result = new Microsoft.AspNetCore.Mvc.UnauthorizedObjectResult(
+                new { message = "You must be logged in to access this resource." });
+        }
+        else if (!user.IsAdmin)
+        {
+            context.Result = new Microsoft.AspNetCore.Mvc.ObjectResult(new { message = "Admins only." })
+            {
+                StatusCode = StatusCodes.Status403Forbidden,
+            };
         }
     }
 

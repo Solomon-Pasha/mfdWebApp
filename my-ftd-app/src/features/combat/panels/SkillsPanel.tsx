@@ -40,6 +40,7 @@
 // balance can't cover.
 // ---------------------------------------------------------------------------
 
+import BonusTag from "../../../shared/bonus/BonusTag";
 import { useState } from "react";
 import { DraggablePanel, EntityCondition, EntityDetails } from "./InspectPanel";
 import {
@@ -50,6 +51,7 @@ import {
 import { effectsSummary, type ActiveJutsu } from "../lib/abilities";
 import { movementSources } from "../board/movement";
 import type { ActionKind, ActionPool, CombatEntity, CombatPhase, EntityAbilities } from "../lib/types";
+import { signedDelta } from "../../../shared/bonus/format";
 
 const OPEN_BY_DEFAULT: Record<AbilityGroup, boolean> = {
   attack: true, maneuver: true, sprint: true, buff: true, defence: true,
@@ -466,7 +468,7 @@ function MovementBlock({
         <button style={k.stepBtn} onClick={() => onAdjust(-1)} disabled={busy}
           title="Remove a shift (can't go below what's been spent)">−</button>
         <span style={k.adjustVal}>
-          {entity.movementAdjustment > 0 ? "+" : ""}{entity.movementAdjustment}
+          {signedDelta(entity.movementAdjustment)}
         </span>
         <button style={k.stepBtn} onClick={() => onAdjust(1)} disabled={busy}
           title="Add a shift (e.g. a Sprint jutsu)">+</button>
@@ -560,9 +562,7 @@ function AbilityRow({ item, group, chakra, canUse, canCast, setup, reflexive, ta
         <span style={k.rank} title={isJutsu ? "Jutsu level (rolled)" : "Skill rank (rolled)"}>
           {isJutsu ? `Lv ${p.rank}` : p.rank}
           {!isJutsu && p.stuntBonus ? (
-            <span title={`${p.stuntLabel ?? "Stunts"}: ${p.stuntBonus > 0 ? "+" : ""}${p.stuntBonus} on rolls (AB unchanged)`}>
-              {` ${p.stuntBonus > 0 ? "+" : "−"}${Math.abs(p.stuntBonus)}`}
-            </span>
+            <>{" "}<BonusTag parts={[{ name: p.stuntLabel ?? "Stunts", value: p.stuntBonus }]} note="On rolls; AB unchanged." /></>
           ) : null}
         </span>
       </div>
