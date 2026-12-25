@@ -11,10 +11,11 @@
 //   POST   /api/stunts/{id}/access              — grant access
 //   DELETE /api/stunts/{id}/access/{playerId}   — revoke access
 //
-// Visibility / editing mirrors jutsu: canonical (seeded) stunts are visible
-// to everyone; others to their creator, players with a StuntAccess row and
-// admins. Canonical stunts can be edited (rulings change) but not renamed
-// or deleted.
+// Canonical (seeded) stunts are visible to everyone; others to their
+// creator, players with a StuntAccess row and admins. Only the creator or an
+// admin edits, deletes or shares a custom stunt (Data/Sharing.cs), and only
+// with friends. Canonical stunts can be edited by anyone (rulings change) but
+// not renamed or deleted.
 //
 // Rule refusals are 409 { reason, message }: name-taken, canonical-name,
 // canonical-stunt, negative-cost, unknown-prerequisite,
@@ -87,7 +88,7 @@ public sealed class StuntsController : ControllerBase
     {
         var access = await AccessibleIds(ct);
         var all = await _db.Stunts.AsNoTracking().OrderBy(s => s.Category).ThenBy(s => s.Name).ToListAsync(ct);
-        return Ok(all.Where(s => CanSee(s, access)).Select(s => ToDto(s, true)));
+        return Ok(all.Where(s => CanSee(s, access)).Select(s => ToDto(s, Sharing.CanEdit(CurrentUser, s.CreatorId))));
     }
 
     [HttpGet("{id:int}")]
@@ -96,7 +97,7 @@ public sealed class StuntsController : ControllerBase
         var stunt = await _db.Stunts.AsNoTracking().FirstOrDefaultAsync(s => s.Id == id, ct);
         if (stunt is null || !CanSee(stunt, await AccessibleIds(ct)))
             return NotFound(new { message = $"No stunt found with id {id}." });
-        return Ok(ToDto(stunt, true));
+        return Ok(ToDto(stunt, Sharing.CanEdit(CurrentUser, stunt.CreatorId)));
     }
 
     [HttpPost]
@@ -113,7 +114,7 @@ public sealed class StuntsController : ControllerBase
 
         _db.Stunts.Add(stunt);
         await _db.SaveChangesAsync(ct);
-        _db.StuntAccess.Add(new StuntAccessEntity { StuntId = stunt.Id, PlayerId = CurrentUser.Id, GrantedAt = DateTimeOffset.UtcNow });
+        _db.StuntAccess.Add(new StuntAccessEntity { StuntId = stunt.Id, PlayerId = CurrentUser.Id, GrantedById = CurrentUser.Id, GrantedAt = DateTimeOffset.UtcNow });
         await _db.SaveChangesAsync(ct);
         return CreatedAtAction(nameof(GetById), new { id = stunt.Id }, ToDto(stunt, true));
     }
@@ -124,6 +125,8 @@ public sealed class StuntsController : ControllerBase
         var stunt = await _db.Stunts.FirstOrDefaultAsync(s => s.Id == id, ct);
         if (stunt is null || !CanSee(stunt, await AccessibleIds(ct)))
             return NotFound(new { message = $"No stunt found with id {id}." });
+        if (!Sharing.CanEdit(CurrentUser, stunt.CreatorId))
+            return CharacterAccessRules.Refusal("Only the stunt's creator can change it.");
 
         var name = request.Name?.Trim() ?? "";
         if (name.Length == 0) return BadRequest(new { message = "Stunt name is required." });
@@ -148,6 +151,8 @@ public sealed class StuntsController : ControllerBase
         var stunt = await _db.Stunts.FirstOrDefaultAsync(s => s.Id == id, ct);
         if (stunt is null || !CanSee(stunt, await AccessibleIds(ct)))
             return NotFound(new { message = $"No stunt found with id {id}." });
+        if (!Sharing.CanEdit(CurrentUser, stunt.CreatorId))
+            return CharacterAccessRules.Refusal("Only the stunt's creator can change it.");
         if (stunt.IsCanonical)
             return Rule("canonical-stunt", $"'{stunt.Name}' is a canonical stunt and can't be deleted.");
 
@@ -196,7 +201,7 @@ public sealed class StuntsController : ControllerBase
             return NotFound(new { message = $"No stunt found with id {id}." });
         var access = await _db.StuntAccess.AsNoTracking()
             .Where(a => a.StuntId == id)
-            .Select(a => new { a.PlayerId, a.GrantedAt })
+            .Select(a => new { a.PlayerId, a.GrantedById, a.GrantedAt })
             .ToListAsync(ct);
         return Ok(new { stunt.IsCanonical, access });
     }
@@ -209,10 +214,14 @@ public sealed class StuntsController : ControllerBase
             return NotFound(new { message = $"No stunt found with id {id}." });
         if (stunt.IsCanonical)
             return Rule("canonical-stunt", "Canonical stunts are visible to everyone.");
+        if (!Sharing.CanShare(CurrentUser, stunt.CreatorId))
+            return CharacterAccessRules.Refusal("Only the stunt's creator can change who it's shared with.");
         if (await _db.StuntAccess.AnyAsync(a => a.StuntId == id && a.PlayerId == request.PlayerId, ct))
             return Rule("already-granted", $"Player '{request.PlayerId}' already has access.");
+        if (!await Sharing.AreFriends(_db, stunt.CreatorId!, request.PlayerId, ct))
+            return Rule("not-friends", "You can only share with the owner's friends (Social tab).");
 
-        _db.StuntAccess.Add(new StuntAccessEntity { StuntId = id, PlayerId = request.PlayerId, GrantedAt = DateTimeOffset.UtcNow });
+        _db.StuntAccess.Add(new StuntAccessEntity { StuntId = id, PlayerId = request.PlayerId, GrantedById = CurrentUser.Id, GrantedAt = DateTimeOffset.UtcNow });
         await _db.SaveChangesAsync(ct);
         return Ok(new { stuntId = id, request.PlayerId });
     }
@@ -223,12 +232,13 @@ public sealed class StuntsController : ControllerBase
         var stunt = await _db.Stunts.FirstOrDefaultAsync(s => s.Id == id, ct);
         if (stunt is null || !CanSee(stunt, await AccessibleIds(ct)))
             return NotFound(new { message = $"No stunt found with id {id}." });
+        if (!Sharing.CanShare(CurrentUser, stunt.CreatorId))
+            return CharacterAccessRules.Refusal("Only the stunt's creator can change who it's shared with.");
         if (stunt.CreatorId == playerId)
             return Rule("creator-access", "Can't revoke access from the stunt's creator.");
-        var row = await _db.StuntAccess.FirstOrDefaultAsync(a => a.StuntId == id && a.PlayerId == playerId, ct);
-        if (row is null) return NotFound(new { message = $"Player '{playerId}' does not have access." });
-        _db.StuntAccess.Remove(row);
-        await _db.SaveChangesAsync(ct);
+        var grants = await _db.StuntAccess.Where(a => a.StuntId == id && a.PlayerId == playerId).ToListAsync(ct);
+        if (grants.Count == 0) return NotFound(new { message = $"Player '{playerId}' does not have access." });
+        await Sharing.Revoke(_db, grants, ct); // and whatever they passed on
         return NoContent();
     }
 

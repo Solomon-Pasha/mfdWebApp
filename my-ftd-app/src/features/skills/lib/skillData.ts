@@ -91,11 +91,13 @@ export const SKILLS_BY_CATEGORY: Record<SkillCategory, SkillDefinition[]> = SKIL
 );
 
 /**
- * Stress track boxes from the key skill's rank (Physique / Resolve):
- * 2 boxes, plus one per 20 ranks. Mirrors StressTracks.BoxCountForRank.
+ * Stress track boxes from the key skill's rank (Physique / Resolve), per the
+ * rules' Stress Tracks table: 2 + one per 20 ranks below 60; from 60 it is
+ * 1 + one per 20 ranks. Mirrors StressTracks.BoxCountForRank.
  */
 export function stressBoxCountForRank(rank: number): number {
-  return rank < 1 ? 2 : 2 + Math.floor(rank / 20);
+  if (rank < 1) return 2;
+  return rank < 60 ? 2 + Math.floor(rank / 20) : 1 + Math.floor(rank / 20);
 }
 
 /** Max chakra (CP) = 10 x Chakra Reserves. Mirrors ChakraPool.MaxChakraForRank. */

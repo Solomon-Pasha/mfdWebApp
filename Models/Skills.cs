@@ -97,30 +97,6 @@ public static class Skills
     /// </summary>
     public static int AspectBonusForRank(int rank) =>
         (int)Math.Floor(Math.Max(rank, 0) / 10.0) + 1;
-
-    /// <summary>Flat bonus (used when no relevant Aspect is available) = floor(AB / 2).</summary>
-    public static int FlatBonusForRank(int rank) =>
-        (int)Math.Floor(AspectBonusForRank(rank) / 2.0);
-}
-
-/// <summary>
-/// A single tier of the Aspect Bonus / Flat Bonus table from "What You Can
-/// Do With Them" (Fate Points section). Provided for display/reference;
-/// <see cref="Skills.AspectBonusForRank"/> is the source of truth and
-/// extends cleanly past rank 49 without needing more tiers added by hand.
-/// </summary>
-public sealed record BonusTier(int MinRank, int MaxRank, int AspectBonus, int FlatBonus);
-
-public static class AspectBonusTable
-{
-    public static readonly ImmutableArray<BonusTier> Tiers = ImmutableArray.Create(
-        new BonusTier(MinRank: 0, MaxRank: 9, AspectBonus: 1, FlatBonus: 0),
-        new BonusTier(MinRank: 10, MaxRank: 19, AspectBonus: 2, FlatBonus: 1),
-        new BonusTier(MinRank: 20, MaxRank: 29, AspectBonus: 3, FlatBonus: 1),
-        new BonusTier(MinRank: 30, MaxRank: 39, AspectBonus: 4, FlatBonus: 2),
-        new BonusTier(MinRank: 40, MaxRank: 49, AspectBonus: 5, FlatBonus: 2)
-        // Pattern continues — use Skills.AspectBonusForRank for ranks beyond this.
-    );
 }
 
 /// <summary>

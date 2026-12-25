@@ -8,6 +8,7 @@
 //   /skills/new|:id     -> SkillEditPage (protected)
 //   /jutsu/new|:id      -> JutsuEditPage (protected)
 //   /stunts/new|:id     -> StuntEditPage (protected) — stunts and bloodlines
+//   /items/new|:id      -> ItemEditPage (protected)
 //   /combat/new         -> CombatSetupPage (protected)
 //   /combat/:id         -> CombatBoardPage (protected)
 //   /combat/:id/summary -> CombatSummaryPage (protected) — after "End fight"
@@ -22,6 +23,7 @@ import CharacterEditPage from "../features/characters/pages/CharacterEditPage";
 import SkillEditPage from "../features/skills/pages/SkillEditPage";
 import JutsuEditPage from "../features/jutsu/pages/JutsuEditPage";
 import StuntEditPage from "../features/stunts/pages/StuntEditPage";
+import ItemEditPage from "../features/items/pages/ItemEditPage";
 import CombatSetupPage from "../features/combat/pages/CombatSetupPage";
 import CombatBoardPage from "../features/combat/pages/CombatBoardPage";
 import CombatSummaryPage from "../features/combat/pages/CombatSummaryPage";
@@ -62,6 +64,8 @@ function AppRoutes() {
       <Route path="/jutsu/:id"       element={<ProtectedRoute><JutsuEditPage /></ProtectedRoute>} />
       <Route path="/stunts/new"      element={<ProtectedRoute><StuntEditPage /></ProtectedRoute>} />
       <Route path="/stunts/:id"      element={<ProtectedRoute><StuntEditPage /></ProtectedRoute>} />
+      <Route path="/items/new"       element={<ProtectedRoute><ItemEditPage /></ProtectedRoute>} />
+      <Route path="/items/:id"       element={<ProtectedRoute><ItemEditPage /></ProtectedRoute>} />
       <Route path="/combat/new"      element={<ProtectedRoute><CombatSetupPage /></ProtectedRoute>} />
       <Route path="/combat/:id"      element={<ProtectedRoute><CombatBoardPage /></ProtectedRoute>} />
       <Route path="/combat/:id/summary" element={<ProtectedRoute><CombatSummaryPage /></ProtectedRoute>} />

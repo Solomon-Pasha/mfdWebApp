@@ -7,11 +7,15 @@
 // enforces it (Middleware/CharacterAccessFilter.cs).
 // A sheet checked out on a branch other than main (version history) shows
 // the branch name, since that branch is what combat uses.
-// Header and status lines come from the shared registry list.
+// Header and status lines come from the shared registry list. A search box
+// filters by name (and NPC), see shared/registry/search.ts.
 // ---------------------------------------------------------------------------
 
+import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { RegistryHeader, rs } from "../../../shared/registry/RegistryList";
+import SearchBox from "../../../shared/registry/SearchBox";
+import { filterBySearch } from "../../../shared/registry/search";
 import { useApi } from "../../../shared/useApi";
 
 interface CharacterSummary {
@@ -30,12 +34,21 @@ interface CharacterListProps {
 
 export default function CharacterList({ apiBaseUrl = "/api" }: CharacterListProps) {
   const { data: characters, loading, error } = useApi<CharacterSummary[]>(`${apiBaseUrl}/characters`, []);
+  const [query, setQuery] = useState("");
+  const shown = useMemo(
+    () => filterBySearch(characters, query, (c) => [c.name, c.isNpc ? "NPC" : null]),
+    [characters, query],
+  );
+  const trimmed = query.trim();
 
   return (
     <div style={styles.page}>
       <div style={styles.container}>
         <RegistryHeader eyebrow="Archive" title="Character dossiers" newLabel="+ New character"
-          newTo="/characters/new" titleAs="h1" />
+          newTo="/characters/new" titleAs="h1" marginBottom="1rem" />
+
+        <SearchBox value={query} onChange={setQuery} label="Search characters"
+          placeholder="Search characters by name or NPC…" />
 
         {loading && <p style={rs.statusText}>Pulling the archive…</p>}
         {error && <p style={rs.errorText}>{error}</p>}
@@ -44,9 +57,13 @@ export default function CharacterList({ apiBaseUrl = "/api" }: CharacterListProp
           <p style={rs.statusText}>No dossiers on file yet.</p>
         )}
 
-        {!loading && !error && characters.length > 0 && (
+        {!loading && !error && characters.length > 0 && shown.length === 0 && (
+          <p style={rs.statusText}>Nothing matches "{trimmed}".</p>
+        )}
+
+        {!loading && !error && shown.length > 0 && (
           <ul style={styles.list}>
-            {characters.map((c) => {
+            {shown.map((c) => {
               const row = (
                 <>
                   <span style={styles.rowName}>{c.name}</span>

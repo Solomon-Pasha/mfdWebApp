@@ -4,13 +4,17 @@
 // Consequences and Injury).
 //
 // Take Consequences to bring the stress down until it fits — Mild −2,
-// Moderate −3, Severe −4, one of each per track while it heals — or choose
-// to be Taken Out. Whoever caused the stress gets a free tag on each new
-// Consequence. The server checks the result fits before applying anything.
+// Moderate −3, Severe −4 — or choose to be Taken Out. Mild can be taken up
+// to the track's Mild slots (one row per slot; more than one at key skill
+// 60+); Moderate and Severe are one each per track while it heals. Whoever
+// caused the stress gets a free tag on each new Consequence. The server
+// checks the result fits before applying anything.
 // ---------------------------------------------------------------------------
 
+import { errorText } from "../../../shared/api";
 import { useState } from "react";
 import type { CombatEntity, PendingStress, Severity } from "../lib/types";
+import { mildRowStates } from "../lib/stressSlots";
 import DialogFrame from "./DialogFrame";
 
 const SEVERITIES: { sev: Severity; reduce: number; example: string }[] = [
@@ -41,18 +45,31 @@ function fits(filled: boolean[], stress: number): boolean {
 
 export default function StressDialog({ entity, pending, onSubmit, onClose }: StressDialogProps) {
   const track = pending.track === "Mental" ? entity.mentalStress : entity.physicalStress;
-  const used = new Set(entity.consequences.filter(c => c.track === pending.track).map(c => c.severity));
+  const used = new Set(
+    entity.consequences.filter(c => c.track === pending.track && c.severity !== "Mild").map(c => c.severity),
+  );
+  const mildSlots = pending.track === "Mental" ? entity.mentalMildSlots : entity.physicalMildSlots;
+  const mildUsed = entity.consequences.filter(c => c.track === pending.track && c.severity === "Mild").length;
+  // One row per Mild slot; the first `mildUsed` are shown as taken.
+  const mildRows = mildRowStates(mildSlots, mildUsed);
 
-  const [picked, setPicked] = useState<Record<Severity, boolean>>({ Mild: false, Moderate: false, Severe: false });
-  const [text, setText] = useState<Record<Severity, string>>({ Mild: "", Moderate: "", Severe: "" });
+  // Moderate and Severe: one row each, as before. Mild: one entry per row.
+  const [picked, setPicked] = useState<Record<"Moderate" | "Severe", boolean>>({ Moderate: false, Severe: false });
+  const [text, setText] = useState<Record<"Moderate" | "Severe", string>>({ Moderate: "", Severe: "" });
+  const [mildPicked, setMildPicked] = useState<boolean[]>(() => mildRows.map(() => false));
+  const [mildText, setMildText] = useState<string[]>(() => mildRows.map(() => ""));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-
-  const reduce = SEVERITIES.filter(x => picked[x.sev]).reduce((n, x) => n + x.reduce, 0);
+  const takenMild = mildRows.map((free, i) => (free && mildPicked[i] ? i : -1)).filter(i => i >= 0);
+  const reduce =
+    takenMild.length * 2 +
+    SEVERITIES.filter(x => x.sev !== "Mild" && picked[x.sev]).reduce((n, x) => n + x.reduce, 0);
   const remaining = Math.max(0, pending.amount - reduce);
   const ok = fits(track.filled, remaining);
-  const namesOk = SEVERITIES.every(x => !picked[x.sev] || text[x.sev].trim() !== "");
+  const namesOk =
+    takenMild.every(i => mildText[i].trim() !== "") &&
+    SEVERITIES.every(x => x.sev === "Mild" || !picked[x.sev] || text[x.sev].trim() !== "");
 
   async function submit(takeOut: boolean) {
     setBusy(true);
@@ -61,13 +78,16 @@ export default function StressDialog({ entity, pending, onSubmit, onClose }: Str
       await onSubmit({
         pendingId: pending.id,
         takeOut,
-        consequences: takeOut ? [] : SEVERITIES
-          .filter(x => picked[x.sev])
-          .map(x => ({ severity: x.sev, text: text[x.sev].trim() })),
+        consequences: takeOut ? [] : [
+          ...takenMild.map(i => ({ severity: "Mild" as Severity, text: mildText[i].trim() })),
+          ...SEVERITIES
+            .filter(x => x.sev !== "Mild" && picked[x.sev as "Moderate" | "Severe"])
+            .map(x => ({ severity: x.sev, text: text[x.sev as "Moderate" | "Severe"].trim() })),
+        ],
       });
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't apply that.");
+      setError(errorText(err, "Couldn't apply that."));
     } finally {
       setBusy(false);
     }
@@ -86,21 +106,46 @@ export default function StressDialog({ entity, pending, onSubmit, onClose }: Str
         or be Taken Out.
       </p>
 
-      {SEVERITIES.map(x => {
+      {mildRows.map((free, i) => {
+        const mild = SEVERITIES[0];
+        return (
+          <div key={`mild-${i}`} style={{ ...d.sevRow, opacity: free ? 1 : 0.4 }}>
+            <label style={d.inline}>
+              <input
+                type="checkbox" disabled={!free} checked={mildPicked[i]}
+                onChange={e => setMildPicked(p => p.map((v, j) => (j === i ? e.target.checked : v)))}
+              />
+              <span style={d.sevName}>{mild.sev}</span>
+              <span style={d.muted}>−{mild.reduce}{free ? "" : " · slot in use"}</span>
+            </label>
+            {mildPicked[i] && (
+              <input
+                style={d.input} placeholder={`e.g. "${mild.example}"`} value={mildText[i]} autoFocus
+                onChange={e => setMildText(t => t.map((v, j) => (j === i ? e.target.value : v)))}
+              />
+            )}
+          </div>
+        );
+      })}
+      {mildSlots > 1 && (
+        <p style={d.muted}>Mild slots on this track: {Math.min(mildUsed, mildSlots)} of {mildSlots} in use.</p>
+      )}
+
+      {SEVERITIES.filter(x => x.sev !== "Mild").map(x => {
         const taken = used.has(x.sev);
         return (
           <div key={x.sev} style={{ ...d.sevRow, opacity: taken ? 0.4 : 1 }}>
             <label style={d.inline}>
               <input
-                type="checkbox" disabled={taken} checked={picked[x.sev]}
+                type="checkbox" disabled={taken} checked={picked[x.sev as "Moderate" | "Severe"]}
                 onChange={e => setPicked(p => ({ ...p, [x.sev]: e.target.checked }))}
               />
               <span style={d.sevName}>{x.sev}</span>
               <span style={d.muted}>−{x.reduce}{taken ? " · slot in use" : ""}</span>
             </label>
-            {picked[x.sev] && (
+            {picked[x.sev as "Moderate" | "Severe"] && (
               <input
-                style={d.input} placeholder={`e.g. "${x.example}"`} value={text[x.sev]} autoFocus
+                style={d.input} placeholder={`e.g. "${x.example}"`} value={text[x.sev as "Moderate" | "Severe"]} autoFocus
                 onChange={e => setText(t => ({ ...t, [x.sev]: e.target.value }))}
               />
             )}
@@ -138,7 +183,7 @@ const d: Record<string, React.CSSProperties> = {
     width: "22px", height: "22px", display: "flex", alignItems: "center", justifyContent: "center",
     border: "1px solid #3A3A40", borderRadius: "3px", fontFamily: mono, fontSize: "10px", color: "#5C5A50",
   },
-  boxFilled: { background: "#5A2420", color: "#E8E3D3", borderColor: "#D94A4A" },
+  boxFilled: { background: "#5A2420", color: "#E8E3D3", border: "1px solid #D94A4A" },
   sevRow: { display: "flex", flexDirection: "column", gap: "3px" },
   inline: { display: "flex", alignItems: "center", gap: "0.4rem" },
   sevName: { fontFamily: cond, fontSize: "15px" },

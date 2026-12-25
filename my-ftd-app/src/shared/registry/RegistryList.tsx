@@ -6,6 +6,9 @@
 // editor, or is shown dimmed when it can't be edited (canonical skills and
 // jutsu). Rows that may be deleted get a ✕ button.
 //
+// A search box (search prop, filtering in search.ts) sits above the list. When
+// rows exist but the search matches none, the page says "Nothing matches".
+//
 // useRegistry() loads the list and deletes rows (confirm first; a 409 rule
 // refusal — e.g. "stunt-in-use" — shows amber, other failures red).
 // ---------------------------------------------------------------------------
@@ -14,6 +17,7 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import { Link } from "react-router";
 import { api, errorText, noticeTone } from "../api";
 import { useApi } from "../useApi";
+import SearchBox from "./SearchBox";
 
 export interface RegistryNotice { text: string; tone: "warn" | "error" }
 
@@ -86,8 +90,12 @@ interface RegistryListProps<T extends RegistryItem> {
   loading: boolean;
   error: string | null;
   notice?: RegistryNotice | null;
-  /** Placed between the header and the list (e.g. a search box). */
+  /** Placed between the header and the list. */
   toolbar?: ReactNode;
+  /** Search box above the list. The page filters its rows; the list only shows the box. */
+  search?: { value: string; onChange: (value: string) => void; label: string; placeholder?: string };
+  /** How many rows exist before the search filter (default: the rows shown). */
+  registrySize?: number;
   groups: RegistryGroup<T>[];
   /** Editor link, or null to show the row dimmed and not clickable. */
   linkTo: (item: T) => string | null;
@@ -104,16 +112,24 @@ interface RegistryListProps<T extends RegistryItem> {
 
 export default function RegistryList<T extends RegistryItem>(p: RegistryListProps<T>) {
   const total = p.groups.reduce((n, g) => n + g.items.length, 0);
+  const query = p.search?.value.trim() ?? "";
+  const registrySize = p.registrySize ?? total;
+  const hasToolbar = !!p.toolbar || !!p.search;
   return (
     <div style={{ maxWidth: p.maxWidth ?? "720px", margin: "0 auto" }}>
       <RegistryHeader eyebrow={p.eyebrow} title={p.title} newLabel={p.newLabel} newTo={p.newTo} newTone={p.newTone}
-        marginBottom={p.toolbar ? "1rem" : "1.5rem"} />
+        marginBottom={hasToolbar ? "1rem" : "1.5rem"} />
+      {p.search && <SearchBox value={p.search.value} onChange={p.search.onChange} label={p.search.label} placeholder={p.search.placeholder} />}
       {p.toolbar}
 
       {p.notice && <p style={p.notice.tone === "warn" ? rs.warn : rs.err}>{p.notice.text}</p>}
       {p.loading && <p style={rs.statusText}>{p.loadingText}</p>}
       {p.error && <p style={rs.errorText}>{p.error}</p>}
-      {!p.loading && !p.error && total === 0 && <p style={rs.statusText}>{p.emptyText}</p>}
+      {!p.loading && !p.error && total === 0 && (
+        <p style={rs.statusText}>
+          {registrySize === 0 || !query ? p.emptyText : `Nothing matches "${query}".`}
+        </p>
+      )}
 
       {!p.loading && !p.error && (
         <div style={rs.groupList}>

@@ -7,7 +7,7 @@ https://forums.sufficientvelocity.com/threads/marked-for-death-a-rational-naruto
 
 ## Examples
 
-**Character dossiers** — the main tabs (Characters, Skills, Jutsu, Stunts, Combat) and the saved characters.
+**Character dossiers** — the main tabs (Characters, Skills, Jutsu, Stunts, Items, Combat) and the saved characters.
 
 ![Character list](docs/images/character-list.webp)
 

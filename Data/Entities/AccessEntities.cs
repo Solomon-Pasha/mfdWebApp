@@ -1,34 +1,44 @@
 // ---------------------------------------------------------------------------
 // AccessEntities.cs
-// Access control join tables for Characters and Jutsu.
+// Who a character, skill or jutsu is shared with (stunts: StuntEntity.cs).
 //
-// Design: access is tracked as a simple (ResourceId, PlayerId) pair.
-// "Access" here means "can view and edit" — there's no finer-grained
-// permission model yet. The creator is automatically granted access when
-// a resource is created; additional players can be granted access manually.
+// One (resource, player, grantor) row per share, given to friends in the Social
+// tab (SocialController). The creator gets a row too when something is made,
+// granted by themselves.
 //
-// Characters: access controls who can view/edit a character sheet.
-//   Default: only the OwnerId. GMs can be granted access to NPC sheets.
-//
-// Jutsu: access controls which players can assign a custom/researched
-//   jutsu to their characters. Canonical jutsu (IsCanonical=true) bypass
-//   this table entirely — they're visible to everyone.
-//   Default: only the creator. Sharing a researched jutsu is done by
-//   adding an access row, matching the in-fiction rule that New Ninjutsu
-//   can be shared with others (Tweaks cannot — enforced by the frontend).
+// Characters: the player can open and edit the sheet, and has the custom
+//   skills and jutsu on it for as long as they're on it (worked out from the
+//   sheet, not stored here).
+// Skills, jutsu: the player can use it; only the creator (or an admin)
+//   edits it. Canonical ones are everyone's and have no rows.
 // ---------------------------------------------------------------------------
 
 namespace FatedToDie.Data;
 
 /// <summary>
+/// One player's access to one thing, and who gave it. The grantor is in the key
+/// so a player can hold the same thing from two people, and losing one of them
+/// leaves the other. A grant only counts while its grantor still has access
+/// themselves: <see cref="Sharing.EndOrphans"/> removes the rest.
+/// </summary>
+public interface IAccessGrant
+{
+    string PlayerId { get; }
+    string GrantedById { get; }
+}
+
+/// <summary>
 /// A player who has access to a character sheet.
 /// </summary>
-public sealed class CharacterAccessEntity
+public sealed class CharacterAccessEntity : IAccessGrant
 {
     public required string CharacterId { get; set; }
 
     /// <summary>The player ID granted access.</summary>
     public required string PlayerId { get; set; }
+
+    /// <summary>Who gave it. Part of the key: see <see cref="IAccessGrant"/>.</summary>
+    public required string GrantedById { get; set; }
 
     public DateTimeOffset GrantedAt { get; set; }
 
@@ -40,15 +50,35 @@ public sealed class CharacterAccessEntity
 /// A player who has access to a custom or researched jutsu.
 /// Only applies to non-canonical jutsu (IsCanonical=false).
 /// </summary>
-public sealed class JutsuAccessEntity
+public sealed class JutsuAccessEntity : IAccessGrant
 {
     public int JutsuId { get; set; }
 
     /// <summary>The player ID granted access.</summary>
     public required string PlayerId { get; set; }
 
+    /// <summary>Who gave it. Part of the key: see <see cref="IAccessGrant"/>.</summary>
+    public required string GrantedById { get; set; }
+
     public DateTimeOffset GrantedAt { get; set; }
 
     // Navigation
     public JutsuEntity Jutsu { get; set; } = null!;
+}
+
+/// <summary>A player a custom skill is shared with.</summary>
+public sealed class SkillAccessEntity : IAccessGrant
+{
+    public int SkillId { get; set; }
+
+    /// <summary>The player ID granted access.</summary>
+    public required string PlayerId { get; set; }
+
+    /// <summary>Who gave it. Part of the key: see <see cref="IAccessGrant"/>.</summary>
+    public required string GrantedById { get; set; }
+
+    public DateTimeOffset GrantedAt { get; set; }
+
+    // Navigation
+    public SkillEntity Skill { get; set; } = null!;
 }

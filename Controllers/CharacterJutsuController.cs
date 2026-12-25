@@ -88,7 +88,8 @@ public sealed class CharacterJutsuController : ControllerBase
         if (!characterExists)
             return NotFound(new { message = $"No character found with id '{characterId}'." });
 
-        var jutsu = await _db.Jutsu
+        // Only a jutsu this player can see (their own, shared with them…)
+        var jutsu = await Sharing.VisibleJutsu(_db, SessionMiddleware.GetUser(HttpContext)!)
             .FirstOrDefaultAsync(j => j.Id == request.JutsuId, ct);
         if (jutsu is null)
             return NotFound(new { message = $"No jutsu found with id {request.JutsuId}." });

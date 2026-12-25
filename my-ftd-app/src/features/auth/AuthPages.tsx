@@ -5,6 +5,7 @@
 // and the action called.
 // ---------------------------------------------------------------------------
 
+import { errorText } from "../../shared/api";
 import { useState } from "react";
 import { useNavigate, Link } from "react-router";
 import { useAuth } from "./AuthContext.tsx";
@@ -29,7 +30,7 @@ export function LoginPage() {
       await login(username, password);
       navigate("/characters", { replace: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Login failed.");
+      setError(errorText(err, "Login failed."));
     } finally {
       setLoading(false);
     }
@@ -93,7 +94,7 @@ export function SignupPage() {
       await signup(username, password);
       navigate("/characters", { replace: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Signup failed.");
+      setError(errorText(err, "Signup failed."));
     } finally {
       setLoading(false);
     }

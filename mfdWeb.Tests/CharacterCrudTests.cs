@@ -48,7 +48,13 @@ public sealed class CharacterCrudTests(TestApp app)
     [InlineData(1, 2)]
     [InlineData(19, 2)]
     [InlineData(20, 3)]
-    [InlineData(120, 8)]
+    [InlineData(40, 4)]
+    [InlineData(59, 4)]
+    [InlineData(60, 4)]
+    [InlineData(79, 4)]
+    [InlineData(80, 5)]
+    [InlineData(100, 6)]
+    [InlineData(120, 7)]
     public async Task Physique_sets_the_stress_boxes(int physique, int boxes)
     {
         var id = await Make.Character(_c, new() { ["Physique"] = physique });
@@ -132,6 +138,8 @@ public sealed class CharacterCrudTests(TestApp app)
         Assert.True(await BobCanOpen());
         await app.Bob.Put(url, edit);
         Assert.Equal(11, Rank(await app.Bob.Get(url), "Taijutsu"));
+        await app.Bob.Post($"{url}/jutsu", new { jutsuId = jutsu, level = 1 }, NotFound); // Alice's own, not shared
+        await _c.Post($"/api/jutsu/{jutsu}/access", new { playerId = TestApp.BobId });
         await app.Bob.Post($"{url}/jutsu", new { jutsuId = jutsu, level = 1 }, Created);
         await app.Bob.Post($"{url}/access", new { playerId = "someone" }, Forbidden);
         await app.Bob.Delete($"{url}/access/{TestApp.BobId}", Forbidden);

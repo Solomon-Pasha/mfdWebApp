@@ -66,10 +66,19 @@ public sealed class TechHackingProjectEntity
     public int OriginalTn { get; set; }
 
     /// <summary>
-    /// Completion points needed to finish. Lowered proportionally when
-    /// flaws reduce the TN (same % reduction applied to both).
+    /// Completion points needed to finish. Recomputed from
+    /// OriginalCompletionTarget each time a flaw reduces the TN, using the
+    /// same proportion (TechHackingEngine.ApplyFlaw), so it always reflects
+    /// the TN as it is now.
     /// </summary>
     public int CompletionTarget { get; set; }
+
+    /// <summary>
+    /// Completion target as the QM set it, before any flaw. Set when the
+    /// project starts and never changed, so several flaws don't compound
+    /// (each flaw works from these numbers, not from CompletionTarget).
+    /// </summary>
+    public int OriginalCompletionTarget { get; set; }
 
     public int CompletionProgress { get; set; }
     public int RefinementProgress { get; set; }

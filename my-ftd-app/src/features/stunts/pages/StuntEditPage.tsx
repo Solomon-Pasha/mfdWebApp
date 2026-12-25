@@ -5,6 +5,7 @@
 // ---------------------------------------------------------------------------
 
 import { useNavigate, useParams } from "react-router";
+import EditGuard from "../../../shared/EditGuard";
 import StuntCreator from "../components/StuntCreator";
 
 export default function StuntEditPage() {
@@ -15,10 +16,12 @@ export default function StuntEditPage() {
 
   return (
     <div style={{ fontFamily: "'IBM Plex Sans', sans-serif", background: "#15151A", color: "#E8E3D3", minHeight: "100vh", padding: "1.5rem" }}>
-      <StuntCreator
-        stuntId={stuntId}
-        onSaved={() => navigate("/characters?tab=stunts")}
-      />
+      <EditGuard url={stuntId === undefined ? null : `/api/stunts/${stuntId}`} noun="stunt">
+        <StuntCreator
+          stuntId={stuntId}
+          onSaved={() => navigate("/characters?tab=stunts")}
+        />
+      </EditGuard>
     </div>
   );
 }

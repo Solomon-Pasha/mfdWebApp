@@ -50,7 +50,8 @@ public static class KnownJutsuSeeder
         Range Effect,
         Row[] Rows,
         string[] Tags,
-        object? Effects = null);
+        object? Effects = null,
+        bool NoCost = false);
 
     private static int EffectStrain(int n) => 10 * n * (n + 1) / 2;
 
@@ -69,6 +70,50 @@ public static class KnownJutsuSeeder
 
     private static readonly Known[] All =
     {
+        // Earth — rules: Bleeding River Impalement (known-jutsu.md). An attack on
+        // up to Effect contiguous zones; its zone block fires with the attack.
+        // Strain rows are the spec sheet's printed numbers (220 / 300 / 400 / 520 /
+        // 610 strain = 44 / 60 / 80 / 104 / 122 CP). Range 2 is set by the
+        // range:2 tag: the printed +40 would read as range 0 otherwise.
+        new(
+            "Bleeding River Impalement", JutsuType.Attack, JutsuElement.Earth,
+            "The user presses their hands to the floor. A moment later, nearby Zones erupt in hundreds of " +
+            "thick stone spikes.",
+            "Attack on (Effect) contiguous zones, the first within range 2; Weapons 2. Everyone caught dodges, " +
+            "except the user and anyone in melee with the user. Afterwards every zone gets the aspect “Land of " +
+            "Thorns” (0 tags, for the user) and borders into or out of it at least min(Effect, 4), for the rest of " +
+            "the fight. Not modelled: destroying structures. Barriers meet it like any area attack.",
+            Ab,
+            new Row[]
+            {
+                new("Duration", "An instant", 0),
+                new("Durability", "n/a", 0),
+                new("Range", "2 zones", 40),
+                new("Casting Speed", "Standard / Seconds (0)", 0),
+                new("AOE", "Effect Zones", StrainPerLevel: new[] { 40, 80, 120, 160, 200 }),
+                new("Weapons", "Weapons:2", 60),
+                new("Disadvantage", Strain: -20, Label: "Elemental Requirement"),
+                new("Disadvantage", Strain: -20, Label: "Contiguous Zone requirement"),
+                new("Advantage", Strain: 30, Label: "Permanent Effect"),
+                new("Advantage", Strain: 40, Label: "Creates Aspect"),
+                new("Advantage", StrainPerLevel: new[] { 10, 30, 60, 100, 100 }, Label: "Creates innate Border: min(Effect, 4)"),
+                new("Advantage", Strain: 30, Label: "Excludes user + melee"),
+            },
+            new[] { "atk:Area", "elem:Earth", "range:2", "role:Combat" },
+            new
+            {
+                zone = new
+                {
+                    zones = F("effect", 1),
+                    aspect = "Land of Thorns",
+                    refresh = "once",
+                    border = F("effect", 1),
+                    borderMode = "atLeast",
+                    borderCap = 4,
+                    onAttack = true,
+                },
+            }),
+
         // Earth — rules: Skill Bonus to Alertness, 3×Effect while still.
         new(
             "Living Roots", JutsuType.Buff, JutsuElement.Earth,
@@ -346,6 +391,64 @@ public static class KnownJutsuSeeder
                 },
                 armor = new { rating = F(), ablative = false, energy = false },
             }),
+        new(
+            "Rapid Rejuvenation", JutsuType.Utility, JutsuElement.None,
+            "A specialized way to use medical ninjutsu in combat-time, allowing you to rejuvenate tired allies in the " +
+            "middle of a fight. As a Standard action, select a willing target in Melee with you and roll a Medical " +
+            "Ninjutsu check against 10 × their current physical stress. You may spend shifts of success equal to their " +
+            "current physical stress to lower it by 1. Prerequisite: Medical Ninjutsu 30. Level 10 or higher.",
+            "Combat board: a Standard action on your turn on a willing ally in the same zone (Melee). Roll Medical " +
+            "Ninjutsu vs 10 × their physical stress; nobody defends. Shifts pay for steps (s shifts lower s → s−1), " +
+            "the rest are unspent, a failed roll does nothing. If the ally's turn is still to come it loses its Standard " +
+            "for the round; if its turn has passed, nothing more is taken. Every ally it heals gains the Mild Mental " +
+            "Consequence \"Borrowed Energy, Repaid with Interest\" when the fight ends (no Fate Point for it). " +
+            "The document gives no strain or CP for this jutsu, so it costs 0 CP until the owner sets numbers.",
+            new Range("0 (fixed)", Fixed: 0),
+            new Row[]
+            {
+                new("Duration", "Casting time only (no duration)", 0),
+                new("Durability", "n/a", 0),
+                new("Range", "Melee (-1) — target in melee", 0),
+                new("Casting Speed", "Standard / Seconds (0)", 0),
+                new("AOE", "Single target (default)", 0),
+            },
+            new[] { "role:Buff", "range:Melee" },
+            new { rejuvenate = new { minLevel = 10 } },
+            NoCost: true),
+
+        // Sprint — rules: Substitution (known-jutsu.md). Handsealless, so it works while
+        // the user holds a weapon. Its move is the movement block's flags: a Border check
+        // across a Border above 0, and an off balance of −2 after every use.
+        new(
+            "Substitution", JutsuType.Sprint, JutsuElement.None,
+            "Swap places with a discrete object in the zone next door: move up to 1 zone. " +
+            "Supplemental action; usable off-turn. Across a Border above 0 the user rolls a scaled-down " +
+            "check against it (Sprint style) and stays put on a failure. Afterwards −2 to every roll until " +
+            "the user's next turn.",
+            "Not built: the swap object is up to the GM; swapping with clones or allies; the Athletics bonus " +
+            "for evading an attack (the GM can use the modifier: half the Substitution level). " +
+            "Zephyr's Reach isn't seeded.",
+            new Range("1 (fixed)", Fixed: 1),
+            new Row[]
+            {
+                new("Duration", "An instant", 0),
+                new("Durability", "n/a", 0),
+                new("Range", "Personal (-2) — caster only", 0),
+                new("Casting Speed", "Supplemental", 75),
+                new("AOE", "1 target (caster)", 0),
+                new("Special", "Accepts bonus chakra", 0),
+                new("Advantage", Strain: 30, Label: "Handsealless"),
+                new("Advantage", Strain: 30, Label: "Reflexive Casting"),
+                new("Disadvantage", Strain: -5, Label: "Clear Path to Target"),
+                new("Disadvantage", Strain: -15, Label: "Special Requirement: restricted target"),
+                new("Disadvantage", Strain: -10, Label: "Static Effect"),
+                new("Special", Strain: -45, Label: "QM Fiat Cost Reduction"),
+            },
+            Array.Empty<string>(),
+            new
+            {
+                movement = new { who = "self", zones = F("flat", 1), borderCheck = true, offBalance = 2 },
+            }),
     };
 
     private static readonly JsonSerializerOptions Camel = new()
@@ -373,7 +476,8 @@ public static class KnownJutsuSeeder
             var effects = k.Effect.Effects;
             var effectStrain = effects.Select(EffectStrain).ToArray();
             int fixedStrain = k.Rows.Sum(r => r.Strain ?? 0);
-            var strain = effects.Select((_, i) => Math.Max(5,
+            // NoCost: the document gives no strain for it, so it costs nothing (not the 5 minimum)
+            var strain = effects.Select((_, i) => k.NoCost ? 0 : Math.Max(5,
                 fixedStrain + effectStrain[i] +
                 k.Rows.Sum(r => r.StrainPerLevel is { Length: > 0 } p ? p[Math.Min(i, p.Length - 1)] : 0))).ToArray();
             var cp = strain.Select(s => (int)Math.Ceiling(s / 5.0)).ToArray();

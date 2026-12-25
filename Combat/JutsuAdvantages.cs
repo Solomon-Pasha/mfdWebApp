@@ -12,6 +12,9 @@
 // Sealless, Special Requirement…) cost strain but do nothing here.
 //
 //   reflexive            may be used off-turn (others are refused off-turn)
+//   handsealless         needs no handseals, so it works while the user holds a
+//                        melee weapon (every other jutsu needs them; rules: Weapons
+//                        and Ninja Hands). Preset key "sealless"; older rows by label.
 //   no-counter           can't be counterattacked
 //   attack-ab / -effect / -2effect / penalty-ab   ± to this jutsu's attack roll
 //   cond-attack-ab / cond-malus-ab                 the same, when the GM ticks
@@ -75,6 +78,8 @@ public sealed record AdvParams
 public sealed record JutsuAdvantages
 {
     public bool Reflexive { get; init; }
+    /// <summary>Needs no handseals (see <see cref="AbilityProfile.NeedsHandseals"/>).</summary>
+    public bool Handsealless { get; init; }
     public bool NoCounter { get; init; }
     public List<RollMod> AttackMods { get; init; } = new();
     public List<RollMod> DefenceMods { get; init; } = new();
@@ -111,6 +116,7 @@ public sealed record JutsuAdvantages
     // Order matters: the first rule whose label matches wins.
     private static readonly Rule[] Rules =
     {
+        new("sealless",           true,  R(@"^(hand)?sealless")),
         new("reflexive",          true,  R(@"\breflexive\b")),
         new("no-counter",         true,  R(@"disallows counter|counter-?attack immunity|can.?t be counter")),
         new("cond-attack-ab",     true,  R(@"conditional attack bonus")),
@@ -146,7 +152,7 @@ public sealed record JutsuAdvantages
 
     public static JutsuAdvantages From(IEnumerable<CombatProfiles.FeatureRow> rows)
     {
-        bool reflexive = false, noCounter = false, piercing = false, noStress = false, stat = false,
+        bool handsealless = false, reflexive = false, noCounter = false, piercing = false, noStress = false, stat = false,
              breaks = false, elemReq = false, stressAtMax = false, init = false, nonAbl = false,
              exclMelee = false, selective = false, creates = false;
         string? path = null;
@@ -189,6 +195,7 @@ public sealed record JutsuAdvantages
             switch (id)
             {
                 case "reflexive" or "reflexive-restricted": reflexive = true; break;
+                case "sealless": handsealless = true; break;
                 case "no-counter": noCounter = true; break;
                 case "attack-ab": atk.Add(new RollMod { Label = "+AB", Formula = Ab }); break;
                 case "attack-effect": atk.Add(new RollMod { Label = "+Effect", Formula = new EffectFormula { Kind = "effect", K = 1 } }); break;
@@ -218,7 +225,7 @@ public sealed record JutsuAdvantages
 
         return new JutsuAdvantages
         {
-            Reflexive = reflexive, NoCounter = noCounter, AttackMods = atk, DefenceMods = def,
+            Reflexive = reflexive, Handsealless = handsealless, NoCounter = noCounter, AttackMods = atk, DefenceMods = def,
             ArmorPiercing = piercing, NoStress = noStress, StaticEffect = stat, BreaksPainfully = breaks,
             ElementalRequirement = elemReq, Path = path, MultiTag = multi,
             StressAtMax = stressAtMax || multi >= 4, AffectsInitiative = init, NonAblative = nonAbl,

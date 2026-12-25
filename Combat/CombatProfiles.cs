@@ -52,6 +52,8 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using FatedToDie.Data;
+using ItemRules = FatedToDie.Models.ItemRules;
+using WeaponOption = FatedToDie.Models.WeaponOption;
 
 namespace FatedToDie.Combat;
 
@@ -87,6 +89,39 @@ public sealed record AbilityProfile
 
     /// <summary>Weapon rating added on a hit (for jutsu, on top of Effect).</summary>
     public int Weapon { get; init; }
+
+    /// <summary>Melee / Ranged Weapons: attacking takes a carried weapon
+    /// (<see cref="Weapons"/>), whose rating and range then replace
+    /// <see cref="Weapon"/> and <see cref="Range"/>.</summary>
+    public bool NeedsWeapon { get; init; }
+    public List<WeaponOption> Weapons { get; init; } = new();
+
+    /// <summary>This skill used with one carried weapon.</summary>
+    public AbilityProfile With(WeaponOption w) => this with { Weapon = w.Rating, Range = w.Range };
+
+    /// <summary>Lists the carried weapons on a weapon skill; until one is
+    /// picked it shows the best rating and the longest range.</summary>
+    public AbilityProfile WithWeapons(IEnumerable<ItemEntity> carried)
+    {
+        if (!ItemRules.NeedsWeapon(Name)) return this;
+        var weapons = ItemRules.WeaponsFor(Name, carried);
+        return this with
+        {
+            NeedsWeapon = true,
+            Weapons = weapons,
+            Weapon = weapons.Count == 0 ? Weapon : weapons.Max(w => w.Rating),
+            Range = weapons.Count == 0 ? Range : weapons.Max(w => w.Range),
+        };
+    }
+
+    /// <summary>Jutsu that need handseals (rules: Weapons and Ninja Hands): every
+    /// jutsu except handsealless ones and stunt actions. A unit holding a melee
+    /// weapon can't use them.</summary>
+    public bool NeedsHandseals { get; init; }
+
+    /// <summary>Stunt-action jutsu: the skill whose rank is its level
+    /// (features.levelSkill). Armour's mobility cost follows it.</summary>
+    public string? LevelSkill { get; init; }
 
     /// <summary>Defending with this in melee counterattacks a losing attacker.</summary>
     public bool Counters { get; init; }
@@ -208,6 +243,9 @@ public sealed record AbilityProfile
 /// <summary>
 /// Who an area attack / maneuver hits (rules: Jutsu Design → AOE).
 ///   "zone"    everyone in one zone in range (friendly fire — the GM unticks)
+///   "zones"   up to Effect contiguous zones, picked by the user (the first in
+///             range, the rest next to one already picked); may catch nobody.
+///             Its zone block (ZoneEffectDef.OnAttack) then marks them
 ///   "melee"   a target plus everyone in melee with it
 ///   "targets" up to MaxTargets units in range
 /// One attack roll; each target defends on its own.
@@ -358,13 +396,14 @@ public static class CombatProfiles
         else range = j.Type == FatedToDie.Common.JutsuType.Attack ? 0 : -2; // rules defaults
 
         var aoeRow = rows.FirstOrDefault(r => Is(r, "AOE"));
-        var areaSpec = AreaFrom(aoeRow, tags);
-        bool area = areaSpec?.Mode == "zone";
-
         // Cast-on-units jutsu (buffs, power-ups, armor) don't attack or block
         // unless their tags say so
         var adv = JutsuAdvantages.From(rows);
         var sheetEffects = CombatEffectsSpec.FromFeatures(j.FeaturesJson);
+        // A zone block that fires with the attack picks its own zones
+        // (Bleeding River): the AOE row only says "Effect Zones"
+        var areaSpec = sheetEffects?.Zone is { OnAttack: true } ? new AreaSpec { Mode = "zones" } : AreaFrom(aoeRow, tags);
+        bool area = areaSpec?.Mode is "zone" or "zones";
         // Skill Bonus rows on a jutsu that otherwise only attacks are a cast
         // effect too, but only make it cast-only when nothing says it rolls
         bool rolls = tags.Any(t => t.StartsWith("atk:") || t.StartsWith("def:"))
@@ -429,10 +468,14 @@ public static class CombatProfiles
             NoCounter = noCounter,
             Combat = j.Type != FatedToDie.Common.JutsuType.Utility
                      || castOnly
+                     // Used from their own buttons, so the panel must list them
+                     || sheetEffects is { Rejuvenate: not null } or { BendSpace: not null }
                      || atk.Concat(def).Any(CombatKinds.Contains),
             CanAttack = j.Type != FatedToDie.Common.JutsuType.Maneuver &&
                         combatAtk.Any(k => !ManeuverOnlyKinds.Contains(k)),
-            CanManeuver = j.Type == FatedToDie.Common.JutsuType.Maneuver ||
+            // A Maneuver-type jutsu that only has cast effects (Strength of the
+            // Storm) is cast, not rolled against its target
+            CanManeuver = (j.Type == FatedToDie.Common.JutsuType.Maneuver && (!castOnly || combatAtk.Count > 0)) ||
                           combatAtk.Any(ManeuverOnlyKinds.Contains),
             Action = supplemental ? ActionKind.Supplemental : ActionKind.Standard,
             JutsuType = j.Type,
@@ -451,6 +494,7 @@ public static class CombatProfiles
                  : areaSpec with { ExcludeMelee = adv.ExcludeMelee, Selective = adv.Selective },
             StrainPerEffect = ParseInts(j.StrainPerLevelJson),
             Adv = adv,
+            NeedsHandseals = !adv.Handsealless && !tags.Any(t => string.Equals(t, "stunt:Action", StringComparison.OrdinalIgnoreCase)),
             DurationTurns = DurationTurns(durationRow?.Value),
         };
     }
@@ -554,7 +598,8 @@ public static class CombatProfiles
     /// <summary>
     /// Duration row label → combat turns, mirroring TIME_LADDER in the
     /// frontend's jutsuCalc.ts (1 turn = 3 s). Only the rungs that matter in
-    /// a fight are listed; anything longer counts as the whole fight.
+    /// a fight are listed; anything longer is null, the whole fight. (Never
+    /// infinity: JSON can't carry it, and the whole abilities answer failed.)
     /// </summary>
     private static double? DurationTurns(string? label)
     {
@@ -566,7 +611,7 @@ public static class CombatProfiles
         if (l.StartsWith("a minute"))   return 20;
         if (l.StartsWith("several minutes")) return 63;
         if (l.StartsWith("10 minutes")) return 200;
-        return double.PositiveInfinity;
+        return null;
     }
 
     private static int? WeaponFromTags(IEnumerable<string> tags)

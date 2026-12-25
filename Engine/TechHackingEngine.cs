@@ -7,7 +7,7 @@
 // Key rules encoded (from the post-10156 rules document):
 // - Character rolls: BaseScore + ElementBonus + 4dF
 // - TN rolls: CurrentTN + 4dF  (contested — TN also rolls dice)
-// - Shifts = (CharTotal - TNTotal) / 3, rounded down
+// - Shifts = (CharTotal - TNTotal) / 3, rounded up
 // - Usable shifts capped at CR AB (Chakra Reserves Aspect Bonus)
 // - Failure (raw shifts <= 0) → project blocked, GM must input flaw
 // - Allocation: must buy >= 1 Completion per day if possible; rest
@@ -256,28 +256,30 @@ public static class TechHackingEngine
 
     /// <summary>
     /// Applies a GM-entered flaw: reduces TN by the given amount and
-    /// recalculates CompletionTarget proportionally (same % reduction
-    /// the TN received). Per the rules, total Completion needed shrinks
-    /// with the TN so the project doesn't become easier to complete but
-    /// harder to refine — the spec just got worse.
+    /// recalculates CompletionTarget in the same proportion the TN lost.
+    /// Per the rules, total Completion needed shrinks with the TN so the
+    /// project doesn't become easier to complete but harder to refine —
+    /// the spec just got worse.
     /// </summary>
+    /// <param name="originalTn">TN the QM set at the start (never changed).</param>
+    /// <param name="originalCompletionTarget">Target the QM set at the start (never changed).
+    /// The new target is always worked out from these, so several flaws don't compound.</param>
     public static FlawApplicationResult ApplyFlaw(
         int currentTn,
         int originalTn,
-        int currentCompletionTarget,
+        int originalCompletionTarget,
         int completionProgress,
         int tnReduction)
     {
         int newTn = Math.Max(1, currentTn - tnReduction);
 
-        // Proportional reduction: new target = floor(originalTarget *
-        // (newTN / originalTN)). We use originalTn to avoid compounding
-        // reductions from multiple flaws.
-        double ratio = (double)newTn / originalTn;
-        int newTarget = Math.Max(
-            completionProgress + 1, // must still need at least 1 more shift
-            (int)Math.Floor(currentCompletionTarget * ratio)
-        );
+        // newTarget = floor(originalTarget * newTn / originalTn), in integers:
+        // a double could round a whole number down (e.g. 14.999…). Both
+        // inputs are positive, so integer division is the floor.
+        long scaled = (long)originalCompletionTarget * newTn / originalTn;
+        int newTarget = (int)Math.Max(
+            (long)completionProgress + 1, // must still need at least 1 more shift
+            scaled);
 
         return new FlawApplicationResult(
             NewTn: newTn,

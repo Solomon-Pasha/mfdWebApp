@@ -18,6 +18,7 @@ interface TurnTrackerProps {
   session: CombatSession;
   busy: boolean;
   onStart: () => void;
+  onAmbush: () => void;
   onNextTurn: () => void;
   onEndRound: () => void;
   onAddCharacter: () => void;
@@ -33,7 +34,7 @@ interface Row {
 }
 
 export default function TurnTracker({
-  session, busy, onStart, onNextTurn, onEndRound, onAddCharacter,
+  session, busy, onStart, onAmbush, onNextTurn, onEndRound, onAddCharacter,
 }: TurnTrackerProps) {
   const { phase, entities } = session;
 
@@ -116,6 +117,15 @@ export default function TurnTracker({
             Start combat
           </button>
         )}
+        {phase === "Setup" && (
+          <button
+            style={{ ...t.secondary, ...(busy || rows.length === 0 ? t.disabled : {}) }}
+            onClick={onAmbush}
+            disabled={busy || rows.length === 0}
+          >
+            Start with an ambush…
+          </button>
+        )}
         {phase === "Active" && (
           <>
             <button style={{ ...t.primary, ...(busy ? t.disabled : {}) }} onClick={onNextTurn} disabled={busy}>
@@ -191,7 +201,7 @@ const t: Record<string, React.CSSProperties> = {
     borderRadius: "3px",
     border: "1px solid transparent",
   },
-  rowCurrent: { background: "#2A2415", borderColor: "#B08D57" },
+  rowCurrent: { background: "#2A2415", border: "1px solid #B08D57" },
   pos: { fontFamily: "'IBM Plex Mono', monospace", fontSize: "10px", color: "#5C5A50", width: "14px" },
   name: {
     flex: 1,

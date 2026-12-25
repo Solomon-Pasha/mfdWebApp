@@ -5,9 +5,13 @@
 //   Skills     (SkillList)
 //   Jutsu      (JutsuList)
 //   Stunts     (StuntList — stunts and bloodlines)
+//   Items      (ItemList)
+//   Social     (SocialPage — friend code, friends, sharing)
 //   Combat     (start a new combat)
+//   Admin      (AdminPage — accounts; admins only, last in the row)
 // The active tab lives in the URL (?tab=combat) so other pages can link
-// straight back to a tab, e.g. combat setup's back link.
+// straight back to a tab, e.g. combat setup's back link. A non-admin who
+// opens ?tab=admin gets the default tab, as an unknown tab would.
 // ---------------------------------------------------------------------------
 
 import { useState } from "react";
@@ -16,31 +20,39 @@ import CharacterList from "../features/characters/pages/CharacterList";
 import SkillList from "../features/skills/pages/SkillList";
 import JutsuList from "../features/jutsu/pages/JutsuList";
 import StuntList from "../features/stunts/pages/StuntList";
+import ItemList from "../features/items/pages/ItemList";
+import SocialPage from "../features/social/pages/SocialPage";
+import AdminPage from "../features/admin/pages/AdminPage";
+import { adminTabVisible } from "../features/admin/lib/adminUsers";
 import { useAuth } from "../features/auth/AuthContext";
 
 interface MainScreenProps {
   apiBaseUrl?: string;
 }
 
-type Tab = "characters" | "skills" | "jutsu" | "stunts" | "combat";
+type Tab = "characters" | "skills" | "jutsu" | "stunts" | "items" | "social" | "combat" | "admin";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "characters", label: "Characters" },
   { id: "skills",     label: "Skills"     },
   { id: "jutsu",      label: "Jutsu"      },
   { id: "stunts",     label: "Stunts"     },
+  { id: "items",      label: "Items"      },
+  { id: "social",     label: "Social"     },
   { id: "combat",     label: "Combat"     },
+  { id: "admin",      label: "Admin"      },
 ];
 
 export default function MainScreen({ apiBaseUrl = "/api" }: MainScreenProps) {
   const [searchParams, setSearchParams] = useSearchParams();
+  const { user, logout } = useAuth();
+  const visibleTabs = TABS.filter(t => t.id !== "admin" || adminTabVisible(user));
   const tabParam = searchParams.get("tab");
-  const activeTab: Tab = TABS.some(t => t.id === tabParam) ? (tabParam as Tab) : "characters";
+  const activeTab: Tab = visibleTabs.some(t => t.id === tabParam) ? (tabParam as Tab) : "characters";
   const setActiveTab = (tab: Tab) =>
     setSearchParams(tab === "characters" ? {} : { tab }, { replace: true });
   const [skillsRefreshKey] = useState(0);
   const [jutsuRefreshKey] = useState(0);
-  const { user, logout } = useAuth();
   const navigate = useNavigate();
 
   async function handleLogout() {
@@ -52,7 +64,7 @@ export default function MainScreen({ apiBaseUrl = "/api" }: MainScreenProps) {
     <div style={styles.page}>
       <nav style={styles.tabBar}>
         <div style={styles.tabs}>
-          {TABS.map(({ id, label }) => (
+          {visibleTabs.map(({ id, label }) => (
             <button
               key={id}
               style={{
@@ -82,6 +94,9 @@ export default function MainScreen({ apiBaseUrl = "/api" }: MainScreenProps) {
           <JutsuList apiBaseUrl={apiBaseUrl} refreshKey={jutsuRefreshKey} />
         )}
         {activeTab === "stunts" && <StuntList apiBaseUrl={apiBaseUrl} />}
+        {activeTab === "items" && <ItemList apiBaseUrl={apiBaseUrl} />}
+        {activeTab === "social" && <SocialPage apiBaseUrl={apiBaseUrl} />}
+        {activeTab === "admin" && <AdminPage apiBaseUrl={apiBaseUrl} />}
         {activeTab === "combat" && (
           <div style={styles.combatPanel}>
             <p style={styles.combatEyebrow}>Combat simulator</p>
@@ -120,12 +135,13 @@ const styles: Record<string, React.CSSProperties> = {
   },
   tabs: {
     display: "flex",
+    flexWrap: "wrap", // eight tabs for an admin: wrap rather than push "Sign out" off
   },
   tab: {
     fontFamily: "'Barlow Condensed', sans-serif",
     fontSize: "15px",
     letterSpacing: "0.04em",
-    padding: "0.85rem 1.5rem",
+    padding: "0.85rem 1.1rem",
     border: "none",
     borderBottom: "2px solid transparent",
     background: "transparent",
@@ -161,6 +177,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontFamily: "'Barlow Condensed', sans-serif",
     fontSize: "13px",
     padding: "0.3rem 0.75rem",
+    whiteSpace: "nowrap",
     cursor: "pointer",
   },
   combatPanel: {

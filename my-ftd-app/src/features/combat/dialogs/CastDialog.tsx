@@ -21,6 +21,8 @@
 // answers 409 when it refuses.
 // ---------------------------------------------------------------------------
 
+import { edgeBorder } from "../board/movement";
+import { errorText } from "../../../shared/api";
 import { signed } from "../../../shared/bonus/format";
 import { useState } from "react";
 import {
@@ -29,6 +31,7 @@ import {
 } from "../lib/abilities";
 import type { CombatEntity, CombatZone } from "../lib/types";
 import { durabilityAt, moveReach } from "../lib/abilities";
+import { zoneDistance } from "../lib/zones";
 import AdvOptions from "../panels/AdvOptions";
 import DialogFrame, { EffectPicker, dialogStyles } from "./DialogFrame";
 
@@ -107,8 +110,7 @@ export default function CastDialog({
   const maxZones = zdef ? Math.max(1, evalFormula(zdef.zones, eff, level)) : 1;
   const coveredIds = pickedZone ? [pickedZone.id, ...extraZones.filter(z => z !== pickedZone.id)].slice(0, maxZones) : [];
   const covered = coveredIds.map(id => zones.find(z => z.id === id)).filter((z): z is CombatZone => !!z);
-  const adjacent = (a: CombatZone, b: CombatZone) =>
-    Math.abs(a.position.x - b.position.x) + Math.abs(a.position.y - b.position.y) === 1;
+  const adjacent = (a: CombatZone, b: CombatZone) => zoneDistance(a, b) === 1;
   const extraCandidates = zdef && maxZones > 1
     ? zones.filter(z => !coveredIds.includes(z.id) && covered.some(c => adjacent(c, z)))
     : [];
@@ -168,13 +170,24 @@ export default function CastDialog({
       `${fx.construct.protectsCaster ? ` around ${caster.name}` : ""}${!isSelf ? ` and ${target.name}` : ""}` +
       `${fx.construct.trapsTarget && !isSelf ? ` — ${target.name} can't leave until it breaks` : ""}`);
   }
-  if (mv && destination)
-    lines.push(`${caster.name} moves to ${destination.label}${reachOk ? "" : " — out of reach at this Effect"}`);
+  if (mv && destination) {
+    const border = mv.borderCheck && casterZone ? edgeBorder(casterZone, destination) : null;
+    if (done)
+      // The board has refreshed: the caster's zone says how it went
+      lines.push(casterZone?.id === destination.id ? `${caster.name} moved to ${destination.label}`
+        : `${caster.name} failed the border check and stayed in ${casterZone?.label ?? "place"}`);
+    else
+      lines.push(`${caster.name} moves to ${destination.label}${reachOk ? "" : " — out of reach at this Effect"}` +
+        (typeof border === "number" && border > 0 ? `, if the jutsu's roll ÷ 10 reaches the Border (${border})` : ""));
+    if (mv.offBalance) lines.push(`−${mv.offBalance} to every roll until ${caster.name}'s next turn, moved or not`);
+  }
   if (fx.initiative)
     lines.push(setup
       ? `${signed(evalFormula(fx.initiative, eff, level))} initiative for ${tName}`
       : "No initiative bonus — the order is already set");
 
+  // A plain move is over at once: no "until"
+  const lasts = !mv || fx.buffs.length > 0 || !!(fx.powerUp || fx.armor || fx.initiative || fx.zone || fx.construct);
   const sharable = fx.powerUp?.share === "zone" ? zoneMates.filter(u => u.id !== target.id && !u.isTakenOut) : [];
   const replaces = target.buffs.some(b => b.jutsuId === item.jutsu.jutsuId)
     || (target.armors ?? []).some(a => a.jutsuId === item.jutsu.jutsuId)
@@ -189,7 +202,7 @@ export default function CastDialog({
         zoneIds: coveredIds.length ? coveredIds : undefined, destinationZoneId: destination?.id });
       setDone(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The cast failed.");
+      setError(errorText(err, "The cast failed."));
     } finally {
       setBusy(false);
     }
@@ -258,7 +271,7 @@ export default function CastDialog({
 
           <div style={d.summary}>
             {lines.map((l, i) => <div key={i}>• {l}</div>)}
-            <div style={d.muted}>Until {until}.{replaces ? " Replaces this jutsu's current effects on the target." : ""}</div>
+            {lasts && <div style={d.muted}>Until {until}.{replaces ? " Replaces this jutsu's current effects on the target." : ""}</div>}
             {fx.buffs.length > 0 && <div style={d.muted}>Only the strongest buff counts on a roll; every debuff does.</div>}
             {fx.buffs.some(b => b.formula.kind !== "effect") && (
               <div style={d.muted}>{fx.buffs.map(b => `${buffTargetText(b)}: ${describeFormula(b.formula)}`).join(" · ")}</div>
@@ -283,7 +296,7 @@ export default function CastDialog({
       {done && (
         <>
           <div style={d.summary}>
-            {item.jutsu.name} is up until {until}.
+            {lasts ? `${item.jutsu.name} is up until ${until}.` : `${item.jutsu.name} is done.`}
             {lines.map((l, i) => <div key={i}>• {l}</div>)}
           </div>
           <div style={d.buttons}>

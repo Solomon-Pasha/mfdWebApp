@@ -17,6 +17,13 @@
 // POST / PUT / DELETE /api/characters/{id}/jutsu (after the character
 // itself is created, for new characters).
 //
+// Tabs (?tab=): History · Aspects & Conditions · Skills · Stunts & Jutsu ·
+// Inventory. The name, the ledger and the save row stay on screen, since one
+// save covers every tab. All tabs stay mounted (just hidden), so nothing
+// half-typed is lost when switching.
+//
+// Inventory (InventoryPanel): items carried, saved in the sheet like stunts.
+//
 // Aspects: the sheet's own aspects (high concept, trouble, …) are listed
 // under the name and saved by name; the server keeps ids for unchanged
 // ones. Combat copies them in as invocable sheet aspects (once per combat,
@@ -34,6 +41,8 @@
 //
 // Condition (ConditionPanel): stress box marks and current CP are edited
 // here and sent with the save; the server resizes tracks and caps CP.
+// Consequences come from committed fights; ones marked healed here are
+// taken off the sheet by the save.
 //
 // Version history (CharacterHistoryPanel, VersionCompare): in edit mode
 // every save is also committed as an immutable version on the active
@@ -62,6 +71,7 @@
 // ---------------------------------------------------------------------------
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router";
 import { MAX_SKILL_LEVEL } from "../../jutsu/lib/jutsuCalc";
 import {
   SKILL_CATEGORIES,
@@ -76,6 +86,7 @@ import {
 } from "../../skills/lib/skillData";
 import { useSkills } from "../../skills/lib/useSkills";
 import SkillPyramidChart, { type PyramidEntry } from "./SkillPyramidChart";
+import InventoryPanel from "./InventoryPanel";
 import ConditionPanel, { fitBoxes } from "./ConditionPanel";
 import CharacterHistoryPanel from "./CharacterHistoryPanel";
 import VersionCompare from "./VersionCompare";
@@ -98,12 +109,15 @@ import {
 import {
   ApiError,
   makeVersionApi,
+  consequencesOf,
   snapshotJutsuLevels,
   snapshotSkillRanks,
   type CharacterSnapshot,
+  type SheetConsequence,
   type VersionLog,
   type VersionSummary,
 } from "../lib/characterVersions";
+import { useItems, type CharacterItem } from "../../items/lib/items";
 import BonusTag from "../../../shared/bonus/BonusTag";
 import SheetImportPanel, { type SheetImportResult } from "./SheetImportPanel";
 import { createCustomSkill, parseMultiplier } from "../../skills/lib/createSkill";
@@ -146,6 +160,15 @@ const DEFAULT_XP_BUDGET = 90; // starting XP budget for a fresh character — ad
  * decimal (×2, ×3), fractional ones show up to 2 decimal places with
  * trailing zeros trimmed (×0.5, ×1.5).
  */
+const TABS = [
+  { id: "history", label: "History" },
+  { id: "aspects", label: "Aspects & Conditions" },
+  { id: "skills", label: "Skills" },
+  { id: "abilities", label: "Stunts & Jutsu" },
+  { id: "inventory", label: "Inventory" },
+] as const;
+type TabId = (typeof TABS)[number]["id"];
+
 /** Everything the form edits, as one comparable string (unsaved-edit check). */
 function formSignature(f: {
   name: string;
@@ -157,12 +180,15 @@ function formSignature(f: {
   physicalBoxes: boolean[];
   mentalBoxes: boolean[];
   currentChakra: number | null;
+  healed: string[];
   stunts: CharacterStunt[];
+  inventory: CharacterItem[];
 }): string {
   const ranks = Object.entries(f.skillRanks).filter(([, r]) => r > 0).sort();
   const jutsu = Object.entries(f.jutsuLevels).sort();
   const stunts = f.stunts.map((s) => [s.stuntId, s.note ?? ""]);
-  return JSON.stringify([f.name, f.isCivilian, f.isNpc, ranks, f.aspects, jutsu, f.physicalBoxes, f.mentalBoxes, f.currentChakra, stunts]);
+  return JSON.stringify([f.name, f.isCivilian, f.isNpc, ranks, f.aspects, jutsu, f.physicalBoxes, f.mentalBoxes, f.currentChakra, stunts, [...f.healed].sort(),
+    f.inventory.map((i) => [i.itemId, i.quantity, i.note ?? "", i.worn ?? false])]);
 }
 
 interface CharacterCreatorProps {
@@ -188,6 +214,10 @@ export default function CharacterCreator({
 }: CharacterCreatorProps) {
   const isEditMode = characterId !== undefined;
 
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab: TabId = TABS.find((t) => t.id === searchParams.get("tab"))?.id ?? "skills";
+  const panel = (id: TabId): React.CSSProperties => (tab === id ? styles.tabPanel : { display: "none" });
+
   const [skillsKey, setSkillsKey] = useState(0); // bump after creating a skill here
   const { skills, byCategory: skillsByCategory, loading: skillsLoading } = useSkills(apiBaseUrl, skillsKey);
 
@@ -203,6 +233,8 @@ export default function CharacterCreator({
   const [physicalBoxes, setPhysicalBoxes] = useState<boolean[]>([]);
   const [mentalBoxes, setMentalBoxes] = useState<boolean[]>([]);
   const [currentChakra, setCurrentChakra] = useState<number | null>(null); // null = full
+  const [consequences, setConsequences] = useState<SheetConsequence[]>([]);
+  const [healed, setHealed] = useState<string[]>([]); // ids to take off on save
   // Registry of every jutsu the player could add.
   const { data: jutsuRegistry, setData: setJutsuRegistry } = useApi<JutsuOption[]>(`${apiBaseUrl}/jutsu`, []);
   // Known jutsu: id -> level. `loadedJutsu` is what the server had, so save
@@ -213,6 +245,10 @@ export default function CharacterCreator({
   const [jutsuExpanded, setJutsuExpanded] = useState(true);
   // Stunts and bloodlines on the sheet, in order (repeatable ones may repeat).
   const [sheetStunts, setSheetStunts] = useState<CharacterStunt[]>([]);
+  const [inventory, setInventory] = useState<CharacterItem[]>([]);
+  const [itemsKey, setItemsKey] = useState(0);
+  const refreshItems = useCallback(() => setItemsKey((k) => k + 1), []);
+  const { items: itemRegistry, loading: itemsLoading, error: itemsError } = useItems(apiBaseUrl, itemsKey);
   const [stuntToAdd, setStuntToAdd] = useState("");
   const [stuntsExpanded, setStuntsExpanded] = useState(true);
   const [customExpanded, setCustomExpanded] = useState(true);
@@ -267,7 +303,9 @@ export default function CharacterCreator({
         physicalBoxes: character.physicalStress?.boxes ?? [],
         mentalBoxes: character.mentalStress?.boxes ?? [],
         currentChakra: character.chakra?.currentChakra ?? null,
+        healed: [],
         stunts: (character.stunts ?? []).map((x) => ({ ...x, note: x.note ?? null })),
+        inventory: character.inventory ?? [],
       };
       setName(form.name);
       setIsCivilian(form.isCivilian);
@@ -278,8 +316,11 @@ export default function CharacterCreator({
       setPhysicalBoxes(form.physicalBoxes);
       setMentalBoxes(form.mentalBoxes);
       setCurrentChakra(form.currentChakra);
+      setConsequences(consequencesOf(character));
+      setHealed([]);
       setJutsuLevels(levels);
       setSheetStunts(form.stunts);
+      setInventory(form.inventory);
       setLoadedSignature(formSignature(form));
     },
     []
@@ -290,7 +331,7 @@ export default function CharacterCreator({
     try {
       setVersionLog(await versionApi.log());
     } catch (err) {
-      setHistoryNotice({ text: err instanceof Error ? err.message : "Couldn't load history.", tone: "error" });
+      setHistoryNotice({ text: errorText(err, "Couldn't load history."), tone: "error" });
     }
   }, [versionApi]);
 
@@ -581,7 +622,7 @@ export default function CharacterCreator({
       setNewSkillName("");
       setNewSkillCost("1");
     } catch (err) {
-      setNewSkillError(err instanceof Error ? err.message : "Couldn't create the skill.");
+      setNewSkillError(errorText(err, "Couldn't create the skill."));
     } finally {
       setNewSkillBusy(false);
     }
@@ -633,7 +674,7 @@ export default function CharacterCreator({
   const isDirty =
     loadedSignature !== null &&
     !readOnly &&
-    formSignature({ name, isCivilian, isNpc, skillRanks, aspects, jutsuLevels, physicalBoxes, mentalBoxes, currentChakra, stunts: sheetStunts }) !==
+    formSignature({ name, isCivilian, isNpc, skillRanks, aspects, jutsuLevels, physicalBoxes, mentalBoxes, currentChakra, healed, stunts: sheetStunts, inventory }) !==
       loadedSignature;
 
   /** Runs a history action, reporting 409s as amber and others as red. */
@@ -646,7 +687,7 @@ export default function CharacterCreator({
       if (done) setHistoryNotice({ text: done, tone: "ok" });
     } catch (err) {
       const rule = err instanceof ApiError && err.isRule;
-      setHistoryNotice({ text: err instanceof Error ? err.message : "Something went wrong.", tone: rule ? "warn" : "error" });
+      setHistoryNotice({ text: errorText(err, "Something went wrong."), tone: rule ? "warn" : "error" });
     } finally {
       setHistoryBusy(false);
     }
@@ -762,8 +803,9 @@ export default function CharacterCreator({
             : Math.min(currentChakra, maxChakraForRank(skillRanks["Chakra Reserves"] ?? 0)),
       };
       const stuntInput = sheetStunts.map((x) => ({ stuntId: x.stuntId, note: x.note ?? null }));
+      const itemInput = inventory.map((x) => ({ itemId: x.itemId, quantity: x.quantity, note: x.note ?? null, worn: x.worn ?? false }));
       const body = isEditMode
-        ? { name: name.trim(), isCivilian, isNpc, skills: skillRanks, branch: versionLog?.activeBranch, stunts: stuntInput, ...condition }
+        ? { name: name.trim(), isCivilian, isNpc, skills: skillRanks, branch: versionLog?.activeBranch, stunts: stuntInput, inventory: itemInput, healedConsequences: healed, ...condition }
         : {
             ownerId,
             name: name.trim(),
@@ -772,10 +814,13 @@ export default function CharacterCreator({
             startingFatePoints: fatePoints,
             skills: skillRanks,
             stunts: stuntInput,
+            inventory: itemInput,
             ...condition,
           };
 
       const saved = await api(url, { method, body });
+      setConsequences(consequencesOf(saved));
+      setHealed([]);
       await syncJutsu(saved.id);
       // Record the save as a version (snapshot of sheet + jutsu) on the
       // active branch. A brand-new character starts main here.
@@ -785,7 +830,7 @@ export default function CharacterCreator({
       );
       setVersionMessage("");
       setLoadedSignature(
-        formSignature({ name: name.trim(), isCivilian, isNpc, skillRanks, aspects, jutsuLevels, physicalBoxes, mentalBoxes, currentChakra, stunts: sheetStunts })
+        formSignature({ name: name.trim(), isCivilian, isNpc, skillRanks, aspects, jutsuLevels, physicalBoxes, mentalBoxes, currentChakra, healed: [], stunts: sheetStunts, inventory })
       );
       void refreshLog();
       setSubmitSuccessId(saved.id);
@@ -795,7 +840,7 @@ export default function CharacterCreator({
         onCreated?.(saved.id);
       }
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : "Something went wrong saving the character.");
+      setSubmitError(errorText(err, "Something went wrong saving the character."));
     } finally {
       setSubmitting(false);
     }
@@ -821,23 +866,22 @@ export default function CharacterCreator({
     );
   }
 
+  // Up front for a new character; under History once it exists
+  const importPanel = (
+    <SheetImportPanel
+      apiBaseUrl={apiBaseUrl}
+      userId={ownerId}
+      skills={skills}
+      jutsu={jutsuRegistry.filter((j) => !jutsuMeta.get(j.id)?.isAction)}
+      stunts={stuntRegistry.map((x) => ({ id: x.id, name: x.name, repeatable: x.tags.includes(STUNT_TAG.repeatable) }))}
+      onApply={applyImport}
+    />
+  );
+
   return (
     <div style={styles.page}>
       <div style={styles.layout}>
         <div style={styles.mainColumn}>
-          {isEditMode && versionLog && (
-            <CharacterHistoryPanel
-              log={versionLog}
-              viewingVersionId={viewing?.id ?? null}
-              busy={historyBusy}
-              onView={viewVersion}
-              onRestore={restoreVersion}
-              onBranch={branchFrom}
-              onCheckout={checkoutBranch}
-              onDeleteBranch={deleteBranch}
-              onCompare={(a, b) => setCompareIds([a, b])}
-            />
-          )}
           {historyNotice && (
             <p
               style={
@@ -897,16 +941,44 @@ export default function CharacterCreator({
               NPC (not kept between encounters; can be added more than once)
             </label>
           </header>
+          {!isEditMode && importPanel}
+          </fieldset>
 
-          <SheetImportPanel
-            apiBaseUrl={apiBaseUrl}
-            userId={ownerId}
-            skills={skills}
-            jutsu={jutsuRegistry.filter((j) => !jutsuMeta.get(j.id)?.isAction)}
-            stunts={stuntRegistry.map((x) => ({ id: x.id, name: x.name, repeatable: x.tags.includes(STUNT_TAG.repeatable) }))}
-            onApply={applyImport}
-          />
+          <nav style={styles.tabBar} role="tablist" aria-label="Character sheet">
+            {TABS.map(({ id, label }) => (
+              <button
+                key={id}
+                role="tab"
+                aria-selected={tab === id}
+                style={{ ...styles.tab, ...(tab === id ? styles.tabActive : {}) }}
+                onClick={() => setSearchParams({ tab: id }, { replace: true })}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
 
+          {/* Outside the fieldset: history stays usable while viewing an old version */}
+          <div style={panel("history")}>
+            {isEditMode && versionLog && (
+              <CharacterHistoryPanel
+                log={versionLog}
+                viewingVersionId={viewing?.id ?? null}
+                busy={historyBusy}
+                onView={viewVersion}
+                onRestore={restoreVersion}
+                onBranch={branchFrom}
+                onCheckout={checkoutBranch}
+                onDeleteBranch={deleteBranch}
+                onCompare={(a, b) => setCompareIds([a, b])}
+              />
+            )}
+            {!isEditMode && <p style={styles.jutsuNoteInline}>History starts with the first save.</p>}
+            {isEditMode && !readOnly && importPanel}
+          </div>
+
+          <fieldset disabled={readOnly} style={styles.formFieldset}>
+          <div style={panel("aspects")}>
           <section style={styles.aspectPanel}>
             <p style={styles.aspectTitle}>Aspects</p>
             {aspects.length === 0 && (
@@ -962,11 +1034,17 @@ export default function CharacterCreator({
             physicalBoxes={physicalBoxes}
             mentalBoxes={mentalBoxes}
             currentChakra={currentChakra}
+            consequences={consequences}
+            healed={healed}
+            onHealedChange={setHealed}
+            readOnly={readOnly}
             onPhysicalBoxesChange={setPhysicalBoxes}
             onMentalBoxesChange={setMentalBoxes}
             onCurrentChakraChange={setCurrentChakra}
           />
+          </div>
 
+          <div style={panel("skills")}>
           {SKILL_CATEGORIES.map(({ id, label }) => {
             // Custom skills (Vampiric Dew, homebrew) have their own section
             const skills = (skillsByCategory[id] ?? []).filter((x) => x.isCanonical !== false);
@@ -1080,94 +1158,9 @@ export default function CharacterCreator({
               </div>
             )}
           </section>
+          </div>
 
-          <section style={styles.categorySection}>
-            <button
-              style={styles.categoryHeader}
-              onClick={() => setJutsuExpanded((v) => !v)}
-              aria-expanded={jutsuExpanded}
-            >
-              <span style={styles.categoryChevron}>{jutsuExpanded ? "▾" : "▸"}</span>
-              <span style={styles.categoryLabel}>Jutsu</span>
-              <span style={styles.categorySpentTag}>{jutsuSpent} xp</span>
-            </button>
-
-            {jutsuExpanded && (
-              <div style={styles.skillList}>
-                {isCivilian && (
-                  <p style={styles.jutsuNote}>Civilians can't learn jutsu.</p>
-                )}
-                {!isCivilian &&
-                  Object.entries(jutsuLevels).map(([idStr, level]) => {
-                    const id = Number(idStr);
-                    const jutsu = jutsuById.get(id);
-                    const meta = jutsuMeta.get(id);
-                    const action = meta?.isAction ?? false;
-                    // Stunt actions: level = rank of their level skill, read-only
-                    const shown = activeJutsuLevels[id] ?? level;
-                    const locked = !!meta?.levelSkill;
-                    const cost = jutsuCostById[id] ?? 0;
-                    const halved = !action && cost !== cumulativeCost(shown, 1);
-                    const reqs = jutsuReqStatus.get(id) ?? [];
-                    const jBonus = jutsuBonusOf(id, shown);
-                    return (
-                      <LevelRow
-                        key={id}
-                        name={jutsu?.name ?? `Jutsu #${id}`}
-                        description={<>
-                          {jutsu ? `${jutsu.element} · ${jutsu.type}` : "Not in the jutsu registry"}
-                          {action && " · stunt action"}
-                          {locked && ` · level = ${meta?.levelSkill}`}
-                        </>}
-                        reqs={reqs}
-                        label={jutsu?.name ?? "Jutsu"}
-                        level={shown} min={1} locked={locked}
-                        onLevel={(v) => setJutsuLevel(id, v)}
-                        bonus={jBonus}
-                        cost={
-                          <span
-                            style={styles.costValue}
-                            title={action ? "Stunt action: paid for by its stunt"
-                              : halved ? "Half cost: below your strongest jutsu in this element" : undefined}
-                          >
-                            {cost} xp{halved ? " (½)" : action ? " (stunt)" : ""}
-                          </span>
-                        }
-                        onRemove={() => removeJutsu(id)}
-                      />
-                    );
-                  })}
-                {!isCivilian && (
-                  <div style={styles.addJutsuRow}>
-                    <select
-                      style={styles.jutsuSelect}
-                      value={jutsuToAdd}
-                      onChange={(e) => setJutsuToAdd(e.target.value)}
-                    >
-                      <option value="">
-                        {jutsuRegistry.length === 0 ? "No jutsu in the registry yet" : "Choose a jutsu…"}
-                      </option>
-                      {jutsuRegistry
-                        .filter((j) => jutsuLevels[j.id] === undefined)
-                        .map((j) => (
-                          <option key={j.id} value={j.id}>
-                            {j.name} ({j.element} · {j.type})
-                          </option>
-                        ))}
-                    </select>
-                    <button
-                      style={{ ...styles.addButton, ...(jutsuToAdd ? {} : styles.submitButtonDisabled) }}
-                      onClick={addJutsu}
-                      disabled={!jutsuToAdd}
-                    >
-                      Add jutsu
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
-
+          <div style={panel("abilities")}>
           <section style={styles.categorySection}>
             <button
               style={styles.categoryHeader}
@@ -1272,6 +1265,106 @@ export default function CharacterCreator({
               </div>
             )}
           </section>
+
+          <section style={styles.categorySection}>
+            <button
+              style={styles.categoryHeader}
+              onClick={() => setJutsuExpanded((v) => !v)}
+              aria-expanded={jutsuExpanded}
+            >
+              <span style={styles.categoryChevron}>{jutsuExpanded ? "▾" : "▸"}</span>
+              <span style={styles.categoryLabel}>Jutsu</span>
+              <span style={styles.categorySpentTag}>{jutsuSpent} xp</span>
+            </button>
+
+            {jutsuExpanded && (
+              <div style={styles.skillList}>
+                {isCivilian && (
+                  <p style={styles.jutsuNote}>Civilians can't learn jutsu.</p>
+                )}
+                {!isCivilian &&
+                  Object.entries(jutsuLevels).map(([idStr, level]) => {
+                    const id = Number(idStr);
+                    const jutsu = jutsuById.get(id);
+                    const meta = jutsuMeta.get(id);
+                    const action = meta?.isAction ?? false;
+                    // Stunt actions: level = rank of their level skill, read-only
+                    const shown = activeJutsuLevels[id] ?? level;
+                    const locked = !!meta?.levelSkill;
+                    const cost = jutsuCostById[id] ?? 0;
+                    const halved = !action && cost !== cumulativeCost(shown, 1);
+                    const reqs = jutsuReqStatus.get(id) ?? [];
+                    const jBonus = jutsuBonusOf(id, shown);
+                    return (
+                      <LevelRow
+                        key={id}
+                        name={jutsu?.name ?? `Jutsu #${id}`}
+                        description={<>
+                          {jutsu ? `${jutsu.element} · ${jutsu.type}` : "Not in the jutsu registry"}
+                          {action && " · stunt action"}
+                          {locked && ` · level = ${meta?.levelSkill}`}
+                        </>}
+                        reqs={reqs}
+                        label={jutsu?.name ?? "Jutsu"}
+                        level={shown} min={1} locked={locked}
+                        onLevel={(v) => setJutsuLevel(id, v)}
+                        bonus={jBonus}
+                        cost={
+                          <span
+                            style={styles.costValue}
+                            title={action ? "Stunt action: paid for by its stunt"
+                              : halved ? "Half cost: below your strongest jutsu in this element" : undefined}
+                          >
+                            {cost} xp{halved ? " (½)" : action ? " (stunt)" : ""}
+                          </span>
+                        }
+                        onRemove={() => removeJutsu(id)}
+                      />
+                    );
+                  })}
+                {!isCivilian && (
+                  <div style={styles.addJutsuRow}>
+                    <select
+                      style={styles.jutsuSelect}
+                      value={jutsuToAdd}
+                      onChange={(e) => setJutsuToAdd(e.target.value)}
+                    >
+                      <option value="">
+                        {jutsuRegistry.length === 0 ? "No jutsu in the registry yet" : "Choose a jutsu…"}
+                      </option>
+                      {jutsuRegistry
+                        .filter((j) => jutsuLevels[j.id] === undefined)
+                        .map((j) => (
+                          <option key={j.id} value={j.id}>
+                            {j.name} ({j.element} · {j.type})
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      style={{ ...styles.addButton, ...(jutsuToAdd ? {} : styles.submitButtonDisabled) }}
+                      onClick={addJutsu}
+                      disabled={!jutsuToAdd}
+                    >
+                      Add jutsu
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+          </div>
+
+          <div style={panel("inventory")}>
+            <InventoryPanel
+              registry={itemRegistry}
+              registryLoaded={!itemsLoading && !itemsError}
+              registryError={itemsError}
+              skillRanks={skillRanks}
+              value={inventory}
+              onChange={setInventory}
+              onRefresh={refreshItems}
+            />
+          </div>
           </fieldset>
 
           {!readOnly && (
@@ -1532,6 +1625,14 @@ const styles: Record<string, React.CSSProperties> = {
     flexDirection: "column",
     gap: "0.75rem",
   },
+  tabBar: { display: "flex", flexWrap: "wrap", borderBottom: "1px solid #2A2A30" },
+  tab: {
+    fontFamily: "'Barlow Condensed', sans-serif", fontSize: "15px", letterSpacing: "0.03em",
+    padding: "0.6rem 0.9rem", background: "transparent", color: "#8C8A7E", cursor: "pointer",
+    border: "none", borderBottom: "2px solid transparent",
+  },
+  tabActive: { color: "#E8E3D3", borderBottom: "2px solid #B08D57" },
+  tabPanel: { display: "flex", flexDirection: "column", gap: "0.75rem" },
   viewBanner: {
     display: "flex",
     alignItems: "center",

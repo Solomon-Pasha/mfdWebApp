@@ -9,6 +9,8 @@ export interface CombatAspect {
   multiTaggable: number;
   tags: Record<string, number>;
   isFragile: boolean;
+  /** Set on an ambush's Flat-Footed: it goes when the unit gets its own turn (CombatModels.cs). */
+  clearsOnOwnTurn: boolean;
   createdByCharacterId?: string;
   // Power-up aspects from jutsu (CombatModels.cs → CombatAspect)
   /** Rolls the aspect helps (skill names / group:* tokens); null = any. */
@@ -51,10 +53,20 @@ export interface PendingStress {
 
 /** A bonus or penalty from a jutsu on a unit — mirrors ActiveBuff
  *  (CombatModels.cs). Targets `skills` (names / group:* tokens) or `element`. */
+/** One part of an owned combination stunt — mirrors ComboPart (Combat/BuffStacking.cs). */
+export interface ComboPart {
+  kind: string;
+  jutsuId: number | null;
+  element: string | null;
+  label: string;
+}
+
 export interface ActiveBuff {
   id: string;
   sourceName: string;
   jutsuId: number | null;
+  /** Elements of the source jutsu (Buff Stacking). */
+  sourceElements: string[];
   casterId: string;
   skills: string[];
   element: string | null;
@@ -89,6 +101,10 @@ export interface ActiveArmor {
   casterId?: string | null;
   /** Physical stress the caster takes if it breaks (Breaks Painfully). */
   breakStress?: number;
+  /** The worn armour item this came from; only worn items cost mobility. */
+  itemId?: number | null;
+  /** False for energy-only armour (it doesn't stop physical attacks). */
+  stopsPhysical?: boolean;
 }
 
 export interface InitiativeBonus {
@@ -105,10 +121,18 @@ export interface CombatEntity {
   id: string;
   characterId: string;
   name: string;
+  /** Kamui: uses left while open (0 = closed; lapses at the user's next turn). */
+  kamuiUses?: number;
+  /** Kamui: backlash stress on the physical track (Rapid Rejuvenation can't clear it). */
+  kamuiBacklash?: number;
+  /** Kamui: backlash that didn't fit on the track (ignored; the GM applies a −1). */
+  kamuiIgnored?: number;
   initiativeScore: number;
   athleticsTiebreak: number;
   hasActedThisRound: boolean;
   isTakenOut: boolean;
+  /** The melee weapon in hand (a melee attack puts it there; Drop empties it). */
+  held?: { itemId: number; name: string } | null;
   fatePoints: number;
   consequences: Consequence[];
   characterAspectTexts: string[];
@@ -116,8 +140,13 @@ export interface CombatEntity {
   temporaryAspects: CombatAspect[];
   physicalStress: StressTrack;
   mentalStress: StressTrack;
+  /** Mild Consequence slots per track, in total (base 1 + extra at key skill 60+). */
+  physicalMildSlots: number;
+  mentalMildSlots: number;
   pendingStress: PendingStress[];
   buffs: ActiveBuff[];
+  /** Combination stunts the unit's character owns — mirrors CombatEntity.OwnedCombinations. */
+  ownedCombinations: ComboPart[][];
   armors: ActiveArmor[];
   initiativeBonuses: InitiativeBonus[];
   isFullDefense: boolean;
@@ -174,6 +203,13 @@ export interface CombatZone {
   borderAtLeast?: number;
   /** …then this much higher. */
   borderAdd?: number;
+  /** Kamui (known-stunts.md → Kamui): signed adjustment per side, kept in step
+   *  with the zone on the other side. Effective = max(−1, base + adjustment);
+   *  −1 = the two zones are one. Walls (base −1) are never adjusted. */
+  adjustNorth?: number;
+  adjustSouth?: number;
+  adjustEast?: number;
+  adjustWest?: number;
 }
 
 export interface InitiativeEntry {
@@ -185,9 +221,40 @@ export interface InitiativeEntry {
 
 export type CombatPhase = "Setup" | "Active" | "Ended";
 
+/** One Kamui "Bend Space" use (Combat/CombatModels.cs KamuiEdge). */
+export interface KamuiEdge {
+  id: string;
+  casterId: string;
+  zoneAId: string;
+  zoneBId: string;
+  delta: number;
+}
+
+export interface AmbushRoll {
+  entityId: string;
+  name: string;
+  skill: string;
+  total: number;
+  /** The itemised roll, as the combat log shows it. */
+  breakdown: string;
+}
+
+/** The ambush contest of the last start (CombatModels.cs → AmbushOutcome). */
+export interface AmbushOutcome {
+  holds: boolean;
+  cautious: boolean;
+  stealth: AmbushRoll;
+  spotting: AmbushRoll;
+  leadEntityId: string | null;
+}
+
 export interface CombatSession {
   id: string;
   name: string;
+  /** The ambush contest of the last start; null when the fight started normally. */
+  ambush?: AmbushOutcome | null;
+  /** Kamui border changes in force (known-stunts.md → Kamui). */
+  kamuiEdges?: KamuiEdge[];
   isCanonical: boolean;
   phase: CombatPhase;
   round: number;
@@ -223,15 +290,17 @@ export interface ActiveZoneEffect {
   expiresAfterRound: number | null;
 }
 
-/** A barrier or persistent jutsu — mirrors ActiveConstruct. */
+/** A barrier, persistent jutsu, or scene object (no caster) — mirrors ActiveConstruct. */
 export interface ActiveConstruct {
   id: string;
   name: string;
   jutsuId: number | null;
-  casterId: string;
+  /** Null for a scene object the GM placed. */
+  casterId: string | null;
   zoneId: string;
-  kind: "barrier" | "persistent";
+  kind: "barrier" | "persistent" | "object";
   durability: number;
+  /** TN a roll must beat: 10 × Durability for barriers, Durability for objects. */
   tn: number;
   boxes: boolean[];
   protectedIds: string[];
@@ -259,8 +328,9 @@ export type JutsuTypeName = "Attack" | "Block" | "Sprint" | "Maneuver" | "Utilit
 
 /** Who an area attack hits — mirrors AreaSpec (CombatProfiles.cs). */
 export interface AreaSpec {
-  /** zone: everyone in a zone in range · melee: a target + its melee partners · targets: up to N in range */
-  mode: "zone" | "melee" | "targets";
+  /** zone: everyone in a zone in range · zones: up to Effect contiguous zones, picked (Bleeding River) ·
+   *  melee: a target + its melee partners · targets: up to N in range */
+  mode: "zone" | "zones" | "melee" | "targets";
   maxTargets: number | null;
   /** Per Effect, index 0 = minEffect. */
   maxTargetsByEffect: number[] | null;
@@ -326,6 +396,9 @@ export interface AreaAttackResult {
   maneuver: boolean;
   effect: number | null;
   zoneId: string | null;
+  /** Zones attack: the zones picked, and what they became (for the log). */
+  zoneIds?: string[] | null;
+  zoneNote?: string | null;
   attacker: RollDetail;
   weapon: number;
   track: StressTrackKind;
@@ -376,6 +449,10 @@ export interface MovementDef {
   zones: EffectFormula;
   ignoreBorder: EffectFormula | null;
   straight: boolean;
+  /** Substitution: across a Border above 0, a scaled-down check must reach it (mirrors MovementDef.BorderCheck). */
+  borderCheck?: boolean;
+  /** −N to every roll until the user's next turn after a use (mirrors MovementDef.OffBalance; 0 = none). */
+  offBalance?: number;
 }
 
 /** A zone effect — mirrors ZoneEffectDef. */
@@ -392,6 +469,8 @@ export interface ZoneEffectDef {
   hazardStress: EffectFormula | null;
   hazardAttack: EffectFormula | null;
   hazardDefence: string | null;
+  /** Fires with the jutsu's area attack, not a cast (Bleeding River). */
+  onAttack?: boolean;
 }
 
 /** A lasting construct — mirrors ConstructDef. */
@@ -413,6 +492,10 @@ export interface CombatEffectsSpec {
   movement?: MovementDef | null;
   zone?: ZoneEffectDef | null;
   construct?: ConstructDef | null;
+  /** Rapid Rejuvenation: a heal on an ally (POST .../rejuvenate), not a cast. */
+  rejuvenate?: { minLevel: number } | null;
+  /** Kamui "Bend Space": opened with POST .../kamui/open, not cast. */
+  bendSpace?: { uses: number } | null;
   /** Server-computed: casting it does something (vs push / persistent only). */
   cast?: boolean;
   /** Server-computed: what the cast targets. */
@@ -425,6 +508,9 @@ export type AttackKind =
   | "Deceive" | "Assess" | "Threaten" | "TakeCharge" | "ChitChat";
 
 /** How a skill or jutsu works in combat (CombatProfiles.cs). */
+/** A carried item a weapon skill can attack with (Models/Items.cs). */
+export interface WeaponOption { itemId: number; name: string; rating: number; range: number }
+
 export interface AbilityProfile {
   kind: "skill" | "jutsu";
   name: string;
@@ -433,12 +519,20 @@ export interface AbilityProfile {
   rank: number;
   /** Zones at Effect 1: −2 self, −1 melee, 0 same zone, n zones, 99 anywhere. */
   range: number;
+  /** Needs handseals: refused while the user holds a melee weapon (rules: Weapons and Ninja Hands). */
+  needsHandseals?: boolean;
   rangeByEffect: number[] | null;
   attackKinds: AttackKind[];
   defendsAgainst: AttackKind[];
   weapon: number;
+  /** Melee / Ranged Weapons: attacking takes one of `weapons` (carried items,
+   *  best first). Until one is picked, weapon / range are the best of them. */
+  needsWeapon?: boolean;
+  weapons?: WeaponOption[];
   counters: boolean;
   noCounter: boolean;
+  /** Stunt-action jutsu: the skill whose rank is its level (armour's mobility cost follows it). */
+  levelSkill?: string | null;
   combat: boolean;
   canAttack: boolean;
   canManeuver: boolean;
@@ -535,6 +629,8 @@ export interface AttackResult {
   hit: boolean;
   shifts: number;
   weapon: number;
+  /** Item attacked with (Melee / Ranged Weapons only). */
+  weaponName?: string | null;
   track: StressTrackKind;
   chakraSpent: number;
   stressToTarget: number;
@@ -562,7 +658,7 @@ export interface EntityAbilities {
 }
 
 // ── End-of-fight summary (GET /api/combat/{id}/summary) ─────────────────────
-// Mirrors CombatSummaryEntity & co. in Controllers/CombatController.cs.
+// Mirrors CombatSummaryEntity & co. in Controllers/CombatDtos.cs.
 
 export interface CombatSummarySkill {
   name: string;
@@ -573,6 +669,10 @@ export interface CombatSummaryConsequence {
   severity: string;
   track: string;
   text: string;
+  /** Already on the sheet when the unit joined: doesn't earn Fate Points. */
+  fromSheet: boolean;
+  /** Added when the fight ended (Borrowed Energy): doesn't earn Fate Points either. */
+  afterFight?: boolean;
 }
 
 export interface CombatSummaryEntity {
@@ -581,6 +681,8 @@ export interface CombatSummaryEntity {
   name: string;
   /** True when the signed-in user owns this character's sheet. */
   isYours: boolean;
+  /** NPC sheets are templates: never saved, never earn Fate Points. */
+  isNpc: boolean;
   isTakenOut: boolean;
   physicalStress: boolean[];
   mentalStress: boolean[];
@@ -601,4 +703,17 @@ export interface CombatSummary {
   resultsCommitted: boolean;
   logEntries: number;
   combatants: CombatSummaryEntity[];
+}
+
+/** POST /api/combat/{id}/commit; the lists are absent if it was already done. */
+export interface CommitResult {
+  message: string;
+  applied?: {
+    name: string;
+    /** Fate Points earned from the fight (0 without meaningful stakes). */
+    fatePointsAwarded?: number;
+    /** The sheet's Fate Points after the save. */
+    fatePoints?: number;
+  }[];
+  skipped?: { name: string; reason: string }[];
 }

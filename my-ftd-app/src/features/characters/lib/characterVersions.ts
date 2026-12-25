@@ -35,6 +35,16 @@ export interface VersionLog {
   versions: VersionSummary[]; // newest first
 }
 
+/** An unhealed injury on the sheet, put there by committing a fight. */
+export interface SheetConsequence {
+  id: string;
+  severity: "Mild" | "Moderate" | "Severe";
+  trackType: "Physical" | "Mental";
+  text?: string | null;
+  /** When it was taken (the server stamps it on commit); absent in older sheets. */
+  appliedAt?: string | null;
+}
+
 /** The sheet as stored in a version (camelCase Character model). */
 export interface SnapshotSheet {
   name: string;
@@ -45,9 +55,18 @@ export interface SnapshotSheet {
   aspects?: { id: string; name: string }[];
   physicalStress?: { boxes?: boolean[] };
   mentalStress?: { boxes?: boolean[] };
+  physicalConsequences?: { active?: SheetConsequence[] };
+  mentalConsequences?: { active?: SheetConsequence[] };
   chakra?: { maxChakra: number; currentChakra: number } | null;
   /** Stunts and bloodlines (absent in versions saved before stunts existed). */
   stunts?: { stuntId: number; name: string; xpCost: number; note?: string | null }[];
+  /** Items carried (absent when there are none). */
+  inventory?: { itemId: number; name: string; quantity: number; note?: string | null; worn?: boolean }[] | null;
+}
+
+/** Every unhealed Consequence on a sheet, physical first. */
+export function consequencesOf(sheet: SnapshotSheet): SheetConsequence[] {
+  return [...(sheet.physicalConsequences?.active ?? []), ...(sheet.mentalConsequences?.active ?? [])];
 }
 
 export interface SnapshotJutsu {

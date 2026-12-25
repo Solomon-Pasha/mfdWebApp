@@ -1,16 +1,25 @@
 // ---------------------------------------------------------------------------
 // ConditionPanel.tsx
 // The character sheet's current condition: physical and mental stress
-// tracks and current chakra (CP). Used by CharacterCreator.
+// tracks, Consequences and current chakra (CP). Used by CharacterCreator.
 //
 // Rules: Shifts and Stress — box count comes from the key skill (Physique
-// for physical, Resolve for mental): 2 boxes, +1 per 20 ranks. Chakra — max
+// for physical, Resolve for mental): 2 boxes, +1 per 20 ranks (from 60 the
+// count is 1 + rank/20, per the Stress Tracks table). Chakra — max
 // CP is 10 x Chakra Reserves; current CP may go negative (exhaustion) but
 // not above max. Civilians have no chakra, so the CP row is hidden.
+// Consequences are added by committing a fight; here they can be marked
+// healed, which takes them off the sheet and frees the slot on save. Each
+// unhealed Consequence shows how long it takes to heal (rules: Consequences
+// and Injury, Time to Heal table; Healing) and when it was taken, if known.
+// Nothing heals automatically and no healed-by date is worked out: medical
+// care changes the rate (see healing.ts).
 // Box counts and max CP are previews; the server recomputes both on save.
 // ---------------------------------------------------------------------------
 
+import type { SheetConsequence } from "../lib/characterVersions";
 import { maxChakraForRank, stressBoxCountForRank } from "../../skills/lib/skillData";
+import { healTimeText, takenOnText } from "../lib/healing";
 
 interface ConditionPanelProps {
   physiqueRank: number;
@@ -21,6 +30,12 @@ interface ConditionPanelProps {
   mentalBoxes: boolean[];
   /** null = untouched; shows as full (max) CP. */
   currentChakra: number | null;
+  consequences: SheetConsequence[];
+  /** Ids marked healed, applied on save. */
+  healed: string[];
+  onHealedChange: (ids: string[]) => void;
+  /** Viewing an old version: nothing can be healed. */
+  readOnly: boolean;
   onPhysicalBoxesChange: (boxes: boolean[]) => void;
   onMentalBoxesChange: (boxes: boolean[]) => void;
   onCurrentChakraChange: (cp: number) => void;
@@ -51,6 +66,43 @@ export default function ConditionPanel(props: ConditionPanelProps) {
         marks={fitBoxes(props.mentalBoxes, stressBoxCountForRank(props.resolveRank))}
         onChange={props.onMentalBoxesChange}
       />
+
+      <div style={styles.row}>
+        <span style={styles.label}>
+          Consequences
+          <span style={styles.sub}>from committed fights</span>
+        </span>
+        <div style={styles.consequences}>
+          {props.consequences.length === 0 && <span style={styles.sub}>None</span>}
+          {props.consequences.map((c) => {
+            const isHealed = props.healed.includes(c.id);
+            return (
+              <div key={c.id} style={styles.consequence}>
+                <span style={styles.severity}>{c.severity}</span>
+                <span style={styles.sub}>{c.trackType}</span>
+                <span style={isHealed ? styles.healed : undefined}>{c.text || "Unnamed"}</span>
+                {!isHealed && healTimeText(c.severity) && (
+                  <span style={styles.sub}>
+                    heals in {healTimeText(c.severity)}
+                    {takenOnText(c.appliedAt) && `, ${takenOnText(c.appliedAt)}`}
+                  </span>
+                )}
+                {isHealed && <span style={styles.sub}>healed when you save</span>}
+                {!props.readOnly && (
+                  <button
+                    type="button"
+                    style={styles.fullButton}
+                    onClick={() => props.onHealedChange(isHealed ? props.healed.filter((id) => id !== c.id) : [...props.healed, c.id])}
+                    aria-label={`${isHealed ? "Keep" : "Heal"} ${c.text || c.severity}`}
+                  >
+                    {isHealed ? "Undo" : "Healed"}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
 
       {!props.isCivilian && (
         <div style={styles.row}>
@@ -171,7 +223,11 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: "12px",
     cursor: "pointer",
   },
-  boxChecked: { background: "#A8332B", borderColor: "#D4564E", color: "#E8E3D3" },
+  boxChecked: { background: "#A8332B", border: "1px solid #D4564E", color: "#E8E3D3" },
+  consequences: { display: "flex", flexDirection: "column", gap: "0.35rem" },
+  consequence: { display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap", fontSize: "14px" },
+  severity: { fontSize: "12px", color: "#D4564E", fontWeight: 600 },
+  healed: { textDecoration: "line-through", color: "#7A786E" },
   cpControls: { display: "flex", alignItems: "center", gap: "0.4rem" },
   stepper: {
     width: "28px",

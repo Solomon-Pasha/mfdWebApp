@@ -38,12 +38,12 @@ import BonusEditor, { AmountInput, SkillTargets } from "../../../shared/bonus/Bo
 import { bonusStyles as e } from "../../../shared/bonus/styles";
 
 export const EMPTY_EFFECTS: CombatEffectsSpec = {
-  buffs: [], powerUp: null, armor: null, initiative: null, movement: null, zone: null, construct: null,
+  buffs: [], powerUp: null, armor: null, initiative: null, movement: null, zone: null, construct: null, rejuvenate: null, bendSpace: null,
 };
 
 export function hasEffects(fx: CombatEffectsSpec | null | undefined): fx is CombatEffectsSpec {
   return !!fx && (fx.buffs.length > 0 || !!fx.powerUp || !!fx.armor || !!fx.initiative
-    || !!fx.movement || !!fx.zone || !!fx.construct);
+    || !!fx.movement || !!fx.zone || !!fx.construct || !!fx.rejuvenate || !!fx.bendSpace);
 }
 
 const formula = (kind: EffectFormula["kind"] = "effect", k = 1): EffectFormula => ({ kind, k, round: "up" });
@@ -64,11 +64,18 @@ export function normaliseEffects(raw: any, legacyBuff?: any): CombatEffectsSpec 
     who: b.who === "zone" ? "zone" : "target",
   });
   const fx: CombatEffectsSpec = {
+    // Rapid Rejuvenation has no editor fields; keep its block through an edit
+    rejuvenate: raw?.rejuvenate ? { minLevel: typeof raw.rejuvenate.minLevel === "number" ? raw.rejuvenate.minLevel : 10 } : null,
+    // Kamui Bend Space has no editor fields either; keep its block through an edit
+    bendSpace: raw?.bendSpace ? { uses: typeof raw.bendSpace.uses === "number" ? raw.bendSpace.uses : 3 } : null,
     movement: raw?.movement ? {
       who: raw.movement.who === "target" ? "target" : "self",
       zones: f(raw.movement.zones, formula()),
       ignoreBorder: raw.movement.ignoreBorder ? f(raw.movement.ignoreBorder, formula()) : null,
       straight: !!raw.movement.straight,
+      // Substitution's flags: kept through a creator edit (the server reads them from effects)
+      borderCheck: !!raw.movement.borderCheck,
+      offBalance: typeof raw.movement.offBalance === "number" ? raw.movement.offBalance : 0,
     } : null,
     zone: raw?.zone ? {
       zones: f(raw.zone.zones, formula("flat")),
@@ -83,6 +90,7 @@ export function normaliseEffects(raw: any, legacyBuff?: any): CombatEffectsSpec 
       hazardStress: raw.zone.hazardStress ? f(raw.zone.hazardStress, formula()) : null,
       hazardAttack: raw.zone.hazardAttack ? f(raw.zone.hazardAttack, formula("flat", 0)) : null,
       hazardDefence: raw.zone.hazardDefence || null,
+      onAttack: !!raw.zone.onAttack,
     } : null,
     construct: raw?.construct ? {
       kind: raw.construct.kind === "persistent" ? "persistent" : "barrier",
@@ -264,6 +272,17 @@ export default function JutsuEffectsEditor({ value, onChange, skillNames }: Prop
             <input type="checkbox" checked={value.movement.straight} onChange={ev => setMove({ straight: ev.target.checked })} />
             Straight line only (one row or column)
           </label>
+          <label style={e.check}>
+            <input type="checkbox" checked={!!value.movement.borderCheck}
+              onChange={ev => setMove({ borderCheck: ev.target.checked })} />
+            Border check (a Border above 0 must be reached by a scaled-down check)
+          </label>
+          <label style={e.check}>
+            Off balance after a use: −
+            <input type="number" min={0} style={{ width: 56, marginLeft: 6 }} value={value.movement.offBalance ?? 0}
+              onChange={ev => setMove({ offBalance: Math.max(0, Math.trunc(Number(ev.target.value) || 0)) })} />
+            to every roll until the user's next turn
+          </label>
           <span style={e.muted}>Walls always stop it; a full zone refuses it.</span>
         </div>
       )}
@@ -274,6 +293,11 @@ export default function JutsuEffectsEditor({ value, onChange, skillNames }: Prop
             <span style={e.cardTitle}>Zone effect</span>
             <button style={e.remove} onClick={() => set({ zone: null })}>✕</button>
           </div>
+          <label style={e.field}>
+            <input type="checkbox" checked={!!value.zone.onAttack}
+              onChange={ev => setZone({ onAttack: ev.target.checked })} />{" "}
+            Fires with the area attack (Bleeding River): the attack picks the zones; not castable on its own
+          </label>
           <AmountInput label="Zones covered (picked + contiguous)" value={value.zone.zones} onChange={zones => setZone({ zones })} />
           <label style={e.field}>Zone aspect (blank = none)
             <input style={e.input} value={value.zone.aspect ?? ""} placeholder={`e.g. "Thick Mist"`}
@@ -423,12 +447,13 @@ export default function JutsuEffectsEditor({ value, onChange, skillNames }: Prop
           <button style={e.add} onClick={() => set({ initiative: formula() })}>+ Initiative</button>
         )}
         {!value.movement && (
-          <button style={e.add} onClick={() => set({ movement: { who: "self", zones: formula(), ignoreBorder: null, straight: false } })}>+ Movement</button>
+          <button style={e.add} onClick={() => set({ movement: { who: "self", zones: formula(), ignoreBorder: null, straight: false, borderCheck: false, offBalance: 0 } })}>+ Movement</button>
         )}
         {!value.zone && (
           <button style={e.add} onClick={() => set({ zone: {
             zones: formula("flat"), aspect: null, tags: formula(), refresh: "once", border: null, borderMode: "atLeast",
             borderCap: null, buffs: [], sparesCaster: false, hazardStress: null, hazardAttack: null, hazardDefence: null,
+            onAttack: false,
           } })}>+ Zone effect</button>
         )}
         {!value.construct && (

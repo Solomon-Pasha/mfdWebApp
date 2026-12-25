@@ -5,6 +5,7 @@
 // Cost" in MfD_Rules__Fated_to_Die.docx.
 // ---------------------------------------------------------------------------
 
+import { aspectBonusForRank } from "../../skills/lib/skillData";
 import type { CombatEffectsSpec, EffectFormula } from "../../combat/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -330,7 +331,7 @@ export const ADV_PRESETS: AdvPreset[] = [
   A("permanent-effect-10", "Permanent Effect (minor)", 10, ""),
   A("permanent-effect-30", "Permanent Effect (moderate)", 30, ""),
   A("permanent-effect-50", "Permanent Effect (major)", 50, ""),
-  A("sealless", "Sealless (QM discretion)", 30, ""),
+  A("sealless", "Handsealless", 30, "Needs no handseals: works while the user holds a melee weapon. Every other jutsu needs handseals and is refused while one is held"),
   A("moves-target", "Moves Target", 30, ""),
   A("variable-range", "Variable Range", 15, ""),
   // ── Disadvantages ──
@@ -452,9 +453,8 @@ export function maxEffectAtLevel(
 ): number {
   const min = spec.min === 0 ? 0 : 1;
   if (spec.rangeType === "fixed") return Math.max(0, spec.fixed ?? 1);
-  const ab = 1 + Math.floor(Math.max(0, level) / 10);
   const m = spec.multiplier && spec.multiplier > 0 ? spec.multiplier : 1;
-  const raw = m * ab;
+  const raw = m * aspectBonusForRank(level);
   let max = (spec.rounding === "up" ? Math.ceil(raw - 1e-9) : Math.floor(raw + 1e-9)) + (spec.plus ?? 0);
   if (spec.cap && spec.cap > 0) max = Math.min(max, spec.cap);
   return Math.max(min, max);

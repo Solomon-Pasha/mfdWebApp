@@ -28,7 +28,7 @@ import {
   type SkillCategory,
 } from "./skillData";
 import { parsePrerequisites } from "../../stunts/lib/stunts";
-import { api } from "../../../shared/api";
+import { api, errorText } from "../../../shared/api";
 import { parseTags } from "../../../shared/tags";
 
 export interface SkillsState {
@@ -117,7 +117,7 @@ export function useSkills(apiBaseUrl = "/api", refreshKey = 0): SkillsState {
           skills: SKILLS,
           byCategory: groupByCategory(SKILLS),
           loading: false,
-          error: err instanceof Error ? err.message : "Failed to load skills from API",
+          error: errorText(err, "Failed to load skills from API"),
         });
       });
 

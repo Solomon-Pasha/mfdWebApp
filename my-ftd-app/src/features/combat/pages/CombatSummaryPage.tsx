@@ -7,6 +7,11 @@
 // "Download log" saves GET /api/combat/{id}/log as a .txt file: every
 // logged roll and outcome by round, then each combatant's final state.
 //
+// A canonical fight that has ended can be saved to the character sheets,
+// once: POST /api/combat/{id}/commit (CombatController.CommitResults). The
+// save panel (SaveFightDialog) says what gets written and, for a fight with
+// meaningful stakes, takes the winners and previews the Fate Points earned.
+//
 // Data comes from GET /api/combat/{id}/summary (CombatController.Summary).
 // The session lives in server memory, so this page only works until the
 // backend restarts.
@@ -14,36 +19,61 @@
 
 import { useState } from "react";
 import { useNavigate, useParams } from "react-router";
-import type { CombatSummary, CombatSummaryEntity } from "../lib/types";
+import type { CombatSummary, CombatSummaryEntity, CommitResult } from "../lib/types";
 import { aspectBonusForRank } from "../../skills/lib/skillData";
 import { useApi } from "../../../shared/useApi";
-import { apiResponse, errorText } from "../../../shared/api";
+import { api, errorText } from "../../../shared/api";
+import { downloadCombatLog } from "../lib/downloadLog";
+import SaveFightDialog, { type SaveBody } from "../dialogs/SaveFightDialog";
 
 export default function CombatSummaryPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { data: summary, error } = useApi<CombatSummary | null>(`/api/combat/${id}/summary`, null);
+  const { data: summary, setData: setSummary, error } = useApi<CombatSummary | null>(`/api/combat/${id}/summary`, null);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  const [committing, setCommitting] = useState(false);
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [commitNote, setCommitNote] = useState<{ lines: string[]; tone: "ok" | "warn" | "error" } | null>(null);
+
+  async function commitResults(body: SaveBody) {
+    if (!summary) return;
+    setCommitting(true);
+    setSaveError(null);
+    setCommitNote(null);
+    try {
+      const done = await api<CommitResult>(`/api/combat/${id}/commit`, {
+        method: "POST", body, fallback: "Couldn't save the results.",
+      });
+      setSummary((s) => (s ? { ...s, resultsCommitted: true } : s));
+      setSaveOpen(false);
+      const saved = done.applied?.map((a) => a.name) ?? [];
+      const awards = (done.applied ?? [])
+        .filter((a) => (a.fatePointsAwarded ?? 0) > 0)
+        .map((a) => `${a.name} +${a.fatePointsAwarded} Fate Point${a.fatePointsAwarded === 1 ? "" : "s"} (now ${a.fatePoints})`);
+      setCommitNote({
+        tone: "ok",
+        lines: done.applied
+          ? [saved.length > 0 ? `Saved to the sheets: ${saved.join(", ")}.` : "No sheets were changed.",
+             ...(awards.length > 0 ? [`Fate Points awarded: ${awards.join("; ")}.`] : []),
+             ...(done.skipped ?? []).map((x) => `Skipped ${x.name}: ${x.reason}`)]
+          : [done.message],
+      });
+    } catch (err) {
+      // Shown in the panel, which stays open so the choices can be changed.
+      setSaveError(errorText(err, "Couldn't save the results."));
+    } finally {
+      setCommitting(false);
+    }
+  }
 
   async function downloadLog() {
     setDownloading(true);
     setDownloadError(null);
     try {
-      const r = await apiResponse(`/api/combat/${id}/log`, { fallback: "Couldn't download the log." });
-      const blob = await r.blob();
-      // Use the server's filename (from Content-Disposition) when it sends one.
-      const disposition = r.headers.get("Content-Disposition") ?? "";
-      const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition);
-      const filename = match ? decodeURIComponent(match[1]) : "combat-log.txt";
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      await downloadCombatLog(id ?? "");
     } catch (err) {
       setDownloadError(errorText(err, "Couldn't download the log."));
     } finally {
@@ -70,15 +100,37 @@ export default function CombatSummaryPage() {
           </div>
         )}
         <div style={{ flex: 1 }} />
+        {summary?.isCanonical && summary.phase === "Ended" && (
+          <button
+            style={{ ...s.primaryBtn, ...(summary.resultsCommitted ? s.doneBtn : {}) }}
+            onClick={() => { setSaveError(null); setSaveOpen(true); }}
+            disabled={committing || summary.resultsCommitted}
+          >
+            {committing ? "Saving…" : summary.resultsCommitted ? "Saved to sheets ✓" : "Save to character sheets"}
+          </button>
+        )}
         {summary && (
-          <button style={s.primaryBtn} onClick={downloadLog} disabled={downloading}>
+          <button style={s.ghostBtn} onClick={downloadLog} disabled={downloading}>
             {downloading ? "Preparing…" : `Download log (${summary.logEntries} entries)`}
           </button>
         )}
         <button style={s.ghostBtn} onClick={() => navigate("/combat/new")}>New fight</button>
       </header>
 
+      {saveOpen && summary && (
+        <SaveFightDialog
+          summary={summary}
+          busy={committing}
+          error={saveError}
+          onCancel={() => setSaveOpen(false)}
+          onSave={commitResults}
+        />
+      )}
+
       <main style={s.main}>
+        {commitNote?.lines.map((line) => (
+          <p key={line} role="status" style={{ ...s.error, color: { ok: "#8FBF9F", warn: "#D9A441", error: "#D4564E" }[commitNote.tone] }}>{line}</p>
+        ))}
         {downloadError && <p style={s.error}>{downloadError}</p>}
         {error && <p style={s.error}>{error}</p>}
         {!summary && !error && <p style={s.muted}>Loading the results…</p>}
@@ -243,6 +295,7 @@ const s: Record<string, React.CSSProperties> = {
     padding: "0.4rem 0.9rem",
     cursor: "pointer",
   },
+  doneBtn: { background: "#2A2A30", color: "#8FBF9F", cursor: "default" },
   main: { maxWidth: "1100px", margin: "0 auto", padding: "1.5rem 1.25rem" },
   section: { marginBottom: "2rem" },
   sectionTitle: {

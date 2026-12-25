@@ -27,6 +27,9 @@ public sealed class UserEntity
     public bool IsAdmin { get; set; }
     public bool IsDisabled { get; set; }
     public required DateTimeOffset CreatedAt { get; set; }
+    /// <summary>Ten digits that find this player for a friend request — see
+    /// FriendCodes. Not a secret. Null only until the startup backfill.</summary>
+    public string? FriendCode { get; set; }
 
     // Navigation
     public List<SessionEntity> Sessions { get; set; } = new();

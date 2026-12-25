@@ -1,11 +1,15 @@
 // ---------------------------------------------------------------------------
 // SkillsController.cs
 // REST endpoints for the Skills reference table.
-//   GET  /api/skills        — full list, used by character builder dropdown
+//   GET  /api/skills        — the skills you can see, used by character builder dropdown
 //   GET  /api/skills/{id}   — single skill by id
 //   POST /api/skills        — create a new custom skill
 //   PUT  /api/skills/{id}   — update an existing skill
 //   DELETE /api/skills/{id} — delete a custom skill
+// A custom skill is edited and deleted by its creator or an admin
+// (Data/Sharing.cs) and shared in the Social tab; the creator is whoever is
+// signed in when it's made. Skills made before that was recorded have no
+// creator and stay open to everyone.
 // Custom skills can carry requirements (PrerequisitesJson, the stunt
 // requirements shape — e.g. Vampiric Dew needs the Wakahisa bloodline);
 // they're checked by Data/PrerequisiteValidator and only warn on sheets.
@@ -31,6 +35,11 @@ public sealed class SkillsController : ControllerBase
         _db = db;
     }
 
+    private UserEntity CurrentUser => SessionMiddleware.GetUser(HttpContext)!;
+
+    /// <summary>The skills this player may see (Data/Sharing.cs); the rest answer 404.</summary>
+    private IQueryable<SkillEntity> Visible => Sharing.VisibleSkills(_db, CurrentUser);
+
     private IActionResult PrereqProblem(PrerequisiteError e) => e.Status == 409
         ? Conflict(new { reason = e.Reason, message = e.Message })
         : BadRequest(new { message = e.Message });
@@ -42,7 +51,7 @@ public sealed class SkillsController : ControllerBase
     [HttpGet]
     public async Task<IActionResult> GetAll(CancellationToken cancellationToken)
     {
-        var skills = await _db.Skills
+        var skills = await Visible
             .AsNoTracking()
             .OrderBy(s => s.Category)
             .ThenBy(s => s.Name)
@@ -58,7 +67,7 @@ public sealed class SkillsController : ControllerBase
     [HttpGet("{id:int}")]
     public async Task<IActionResult> GetById(int id, CancellationToken cancellationToken)
     {
-        var skill = await _db.Skills
+        var skill = await Visible
             .AsNoTracking()
             .FirstOrDefaultAsync(s => s.Id == id, cancellationToken);
 
@@ -101,7 +110,7 @@ public sealed class SkillsController : ControllerBase
             RequiresSpecialization = request.RequiresSpecialization,
             Description = request.Description?.Trim() ?? string.Empty,
             IsCanonical = false,
-            CreatorId = request.CreatorId?.Trim(),
+            CreatorId = CurrentUser.Id,
             TagsJson = request.TagsJson ?? "[]",
             PrerequisitesJson = PrerequisiteValidator.Serialize(pre!),
         };
@@ -130,7 +139,7 @@ public sealed class SkillsController : ControllerBase
         if (request.CostMultiplier <= 0)
             return BadRequest(new { message = "Cost multiplier must be greater than zero." });
 
-        var skill = await _db.Skills
+        var skill = await Visible
             .FirstOrDefaultAsync(s => s.Id == id, cancellationToken);
 
         if (skill is null)
@@ -141,6 +150,8 @@ public sealed class SkillsController : ControllerBase
             {
                 message = $"'{skill.Name}' is a canonical skill and cannot be edited."
             });
+        if (!Sharing.CanEdit(CurrentUser, skill.CreatorId))
+            return CharacterAccessRules.Refusal("Only the skill's creator can change it.");
 
         if (!string.Equals(skill.Name, request.Name.Trim(), StringComparison.Ordinal))
         {
@@ -180,7 +191,7 @@ public sealed class SkillsController : ControllerBase
     [HttpDelete("{id:int}")]
     public async Task<IActionResult> Delete(int id, CancellationToken cancellationToken)
     {
-        var skill = await _db.Skills
+        var skill = await Visible
             .FirstOrDefaultAsync(s => s.Id == id, cancellationToken);
 
         if (skill is null)
@@ -191,6 +202,8 @@ public sealed class SkillsController : ControllerBase
             {
                 message = $"'{skill.Name}' is a canonical skill and cannot be deleted."
             });
+        if (!Sharing.CanEdit(CurrentUser, skill.CreatorId))
+            return CharacterAccessRules.Refusal("Only the skill's creator can change it.");
 
         var inUse = await _db.CharacterSkills
             .AnyAsync(cs => cs.SkillId == id, cancellationToken);
@@ -216,7 +229,6 @@ public sealed record CreateSkillRequest
     public double CostMultiplier { get; init; } = 1.0;
     public bool RequiresSpecialization { get; init; }
     public string? Description { get; init; }
-    public string? CreatorId { get; init; }
     public string? TagsJson { get; init; }
     /// <summary>Requirements (stunt requirements shape); null = none / unchanged.</summary>
     public StuntPrerequisites? Prerequisites { get; init; }

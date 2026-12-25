@@ -5,6 +5,8 @@
 //
 // Before rolling the GM picks:
 //   • the jutsu's Effect (cost and, for scaling jutsu, range change with it)
+//   • the weapon, for Melee / Ranged Weapons attacks: one the attacker
+//     carries, which sets the rating and range
 //   • the target's defence — only abilities whose def:* tags match the
 //     attack kind are offered (plus melee skills against a same-zone ranged
 //     attack, and "Undefended" = TN 0)
@@ -22,9 +24,10 @@
 // no CP while it is up. The server re-checks all of it.
 // ---------------------------------------------------------------------------
 
+import { errorText } from "../../../shared/api";
 import { useEffect, useMemo, useState } from "react";
 import {
-  ab, advRollMods, buffTotal, clampEffect, cpAt, defenceOptions, inRange, itemKey, itemName, moveReach, rangeAt, rangeText, refOf, weaponAt,
+  ab, advRollMods, armourPenalty, buffTotal, clampEffect, cpAt, defaultWeapon, defenceOptions, inRange, itemKey, itemName, moveReach, rangeAt, rangeText, refOf, weaponAt, withWeapon,
   type AbilityItem,
 } from "../lib/abilities";
 import type {
@@ -44,6 +47,8 @@ export interface AttackRequestBody {
   defence: { kind: "skill" | "jutsu"; name?: string; jutsuId?: number } | null;
   attackerModifier: number;
   defenderModifier: number;
+  /** Carried weapon used (Melee / Ranged Weapons attacks). */
+  itemId: number | null;
   weapon: number | null;
   stressCap: number | null;
   aspectText: string | null;
@@ -94,7 +99,11 @@ export default function AttackDialog({
   targetAbilities, targetAbilitiesError, sceneAspects, attackerZone, targetZone,
   onRoll, onResolveStress, onClose, zones = [], constructs = [],
 }: AttackDialogProps) {
-  const p = item.profile;
+  // Attacks with a weapon skill use one carried weapon's rating and range
+  const arms = !maneuver && item.profile.needsWeapon ? item.profile.weapons ?? [] : [];
+  const [armPick, setArmPick] = useState<number | null>(null);
+  const arm = arms.find(w => w.itemId === armPick) ?? (arms.length ? defaultWeapon(item.profile, distance) : null);
+  const p = useMemo(() => withWeapon(item.profile, arm), [item.profile, arm]);
   const isJutsu = item.kind === "jutsu";
   const ambush = p.attackKinds.includes("Ambush");
 
@@ -124,7 +133,7 @@ export default function AttackDialog({
     set(prev => cyclePick(prev, o));
 
   const options = useMemo(
-    () => (targetAbilities ? defenceOptions(targetAbilities, p, sameZone) : []),
+    () => (targetAbilities ? defenceOptions(targetAbilities, p, sameZone, target) : []),
     [targetAbilities, p, sameZone]);
 
   // Default to the target's best defence once it loads
@@ -149,12 +158,15 @@ export default function AttackDialog({
   const pushOptions = pushDef && targetZone && !maneuver
     ? moveReach(zones, targetZone, p, pushDef, effect).filter(z => z.id !== targetZone.id) : [];
   const chakraOk = cp <= attacker.chakraCurrent;
-  const defaultWeapon = weaponAt(p, effect) + (isJutsu && !maneuver ? effect : 0);
+  const weaponRating = weaponAt(p, effect) + (isJutsu && !maneuver ? effect : 0);
   const chosen = options.find(o => itemKey(o.item) === defKey) ?? null;
   const counters = !!chosen && chosen.meleeExchange && !p.noCounter && !maneuver && !target.isFullDefense;
   // Buffs on each side (strongest buff + every debuff) — the server adds the same
   const atkBuff = buffTotal(attacker, p);
   const defBuff = chosen ? buffTotal(target, chosen.item.profile) : null;
+  // Worn armour's mobility cost (rules: Armor) — shown beside the buffs, not in them
+  const atkArmour = armourPenalty(attacker, p);
+  const defArmour = chosen ? armourPenalty(target, chosen.item.profile) : null;
   // Block Bonus rows on the defending jutsu (server: AdvRollMods)
   const defAdv = chosen ? advRollMods(chosen.item.profile.adv?.defenceMods, chosen.item.profile.minEffect ?? 1, chosen.item.profile.rank, false) : null;
   const chosenProfile = chosen?.item.profile ?? null;
@@ -181,6 +193,7 @@ export default function AttackDialog({
         defence: chosen ? refOf(chosen.item) : null,
         attackerModifier: parseInt(atkMod) || 0,
         defenderModifier: parseInt(defMod) || 0,
+        itemId: arm?.itemId ?? null,
         weapon: weapon.trim() === "" ? null : parseInt(weapon) || 0,
         stressCap: cap.trim() === "" ? null : Math.max(0, parseInt(cap) || 0),
         aspectText: placesAspect ? aspectText.trim() || null : null,
@@ -196,7 +209,7 @@ export default function AttackDialog({
       });
       setResult(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The roll failed.");
+      setError(errorText(err, "The roll failed."));
     } finally {
       setBusy(false);
     }
@@ -212,6 +225,7 @@ export default function AttackDialog({
           {reflexive ? " · reflexive" : ""}
         </span>
         {atkBuff.parts.length > 0 && <span style={d.buffLine}>buffs: {atkBuff.parts.join(", ")}</span>}
+        {atkArmour && <span style={d.buffLine}>armour: {atkArmour.part}</span>}
       </div>
 
       <div style={{ ...d.check, color: rangeOk ? "#5CA88A" : "#D94A4A" }}>
@@ -220,6 +234,19 @@ export default function AttackDialog({
 
       {!result && (
         <>
+          {arms.length > 0 && (
+            <label style={d.label}>
+              Weapon
+              <select style={d.select} value={arm?.itemId ?? ""} onChange={e => setArmPick(Number(e.target.value))}>
+                {arms.map(w => (
+                  <option key={w.itemId} value={w.itemId}>
+                    {w.name} — Weapon:{w.rating} · {rangeText(w.range).toLowerCase()}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
           {isJutsu && (
             <EffectPicker profile={p} effect={effect} onChange={setEffect} source={source} who={attacker} cost={cp} />
           )}
@@ -248,6 +275,7 @@ export default function AttackDialog({
               </span>
             )}
             {defBuff && defBuff.parts.length > 0 && <span style={d.buffLine}>buffs: {defBuff.parts.join(", ")}</span>}
+            {defArmour && <span style={d.buffLine}>armour: {defArmour.part}</span>}
             {defAdv && defAdv.parts.length > 0 && <span style={d.buffLine}>{defAdv.parts.join(", ")}</span>}
             {counters && (
               <span style={d.muted}>If {attacker.name} rolls lower, {target.name} counterattacks.</span>
@@ -287,8 +315,8 @@ export default function AttackDialog({
             {!maneuver && (
               <>
                 <label style={d.small} title="Extra shifts on a hit. Weapon ratings don't stack — use the highest.">
-                  Weapon
-                  <input style={d.input} value={weapon} placeholder={String(defaultWeapon)}
+                  Weapon rating
+                  <input style={d.input} value={weapon} placeholder={String(weaponRating)}
                     onChange={e => setWeapon(e.target.value)} inputMode="numeric" />
                 </label>
                 <label style={d.small} title="Pull punches: inflict at most this much stress.">
@@ -346,7 +374,7 @@ export default function AttackDialog({
           <div style={{ ...d.outcome, color: result.hit ? "#E8C27A" : "#8CB4D9" }}>
             {result.hit ? "Hit" : "Miss"} by {Math.abs(result.attacker.total - (result.defender?.total ?? 0))}
             {" "}→ {result.shifts} shift{result.shifts === 1 ? "" : "s"}
-            {!result.maneuver && result.hit && result.weapon ? ` + Weapon:${result.weapon}` : ""}
+            {!result.maneuver && result.hit && result.weapon ? ` + Weapon:${result.weapon}${result.weaponName ? ` (${result.weaponName})` : ""}` : ""}
             {result.armorBlocked ? ` − ${result.armorName ?? "armor"} ${result.armorBlocked}` : ""}
           </div>
           <p style={d.summary}>{result.summary.split(". ").slice(1).join(". ") || result.summary}</p>

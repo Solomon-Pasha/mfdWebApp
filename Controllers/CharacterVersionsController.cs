@@ -391,6 +391,7 @@ public sealed partial class CharacterVersionsController : ControllerBase
             FatePoints = sheet.FatePoints,
             Aspects = sheet.Aspects,
             Stunts = sheet.Stunts is { Count: > 0 } ? sheet.Stunts : null, // older snapshots have none
+            Inventory = sheet.Inventory is { Count: > 0 } ? sheet.Inventory : null,
             PhysicalStress = sheet.PhysicalStress,
             MentalStress = sheet.MentalStress,
             PhysicalConsequences = sheet.PhysicalConsequences,

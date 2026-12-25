@@ -33,13 +33,16 @@ public sealed class StressTrack
 public static class StressTracks
 {
     /// <summary>
-    /// Stress track box count from key skill rank. Every 20 ranks adds a
-    /// box, starting at 2 boxes for rank 1-19. (60-79, 80-99, etc. also
-    /// add an extra Mild Consequence slot — see
-    /// <see cref="Consequences.ExtraMildSlots"/>.)
+    /// Stress track box count from key skill rank (rules: Stress Tracks
+    /// table). 2 boxes at rank 1-19, 3 at 20-39, 4 at 40-59; from 60 the
+    /// track is 1 + rank / 20 (60-79 → 4, 80-99 → 5, 100-119 → 6). The
+    /// 60+ bands also get extra Mild Consequence slots — see
+    /// <see cref="Consequences.ExtraMildSlots"/>.
     /// </summary>
     public static int BoxCountForRank(int keySkillRank) =>
-        keySkillRank < 1 ? 2 : 2 + keySkillRank / 20;
+        keySkillRank < 1 ? 2
+        : keySkillRank < 60 ? 2 + keySkillRank / 20
+        : 1 + keySkillRank / 20;
 }
 
 public enum ConsequenceSeverity
@@ -95,6 +98,9 @@ public sealed record Consequence
     public required ConsequenceSeverity Severity { get; init; }
     public required StressTrackType TrackType { get; init; }
     public required string AspectId { get; init; } // the corresponding Aspect (e.g. "Broken Arm")
+    /// <summary>What it says, for one taken in combat: it isn't listed among
+    /// the sheet's own Aspects, which cost FP and work once per scene.</summary>
+    public string? Text { get; init; }
     public required IReadOnlyList<string> AffectedSkills { get; init; }
     public bool IsHealed { get; init; }
     public int ShiftsHealed { get; init; } // progress toward Consequences.HealShifts[Severity]
@@ -114,6 +120,14 @@ public sealed class ConsequenceSlots
     public bool ModerateUsed { get; set; }
     public bool SevereUsed { get; set; }
     public List<Consequence> Active { get; init; } = new(); // currently unhealed, occupying slots
+
+    /// <summary>Works out which slots are taken; call after changing <see cref="Active"/>.</summary>
+    public void Recount()
+    {
+        MildUsed = Active.Count(c => c.Severity == ConsequenceSeverity.Mild);
+        ModerateUsed = Active.Any(c => c.Severity == ConsequenceSeverity.Moderate);
+        SevereUsed = Active.Any(c => c.Severity == ConsequenceSeverity.Severe);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -188,7 +202,7 @@ public sealed class Character
     public Dictionary<string, SkillEntry> Skills { get; set; } = new();
 
     public int TotalXp { get; set; }
-    public int FatePoints { get; set; } // current balance; full history lives in a FatePointLedger elsewhere
+    public int FatePoints { get; set; } // current balance
 
     public List<Aspect> Aspects { get; init; } = new(); // this character's own Aspects (high concept, trouble, etc.)
 
@@ -202,6 +216,10 @@ public sealed class Character
     /// without stunts hash the same as versions saved before stunts existed
     /// and don't produce spurious "changed" versions.
     public List<CharacterStunt>? Stunts { get; set; }
+
+    /// <summary>Items carried (Models/Items.cs). In the sheet JSON, and null
+    /// when empty, for the same reasons as <see cref="Stunts"/>.</summary>
+    public List<CharacterItem>? Inventory { get; set; }
 
 
     public required StressTrack PhysicalStress { get; init; }

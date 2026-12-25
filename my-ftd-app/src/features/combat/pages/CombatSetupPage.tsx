@@ -17,7 +17,7 @@ import { useRef, useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { MAX_ENTITIES_PER_ZONE, type CharacterSummary } from "../lib/types";
 import { useApi } from "../../../shared/useApi";
-import { api } from "../../../shared/api";
+import { api, errorText } from "../../../shared/api";
 
 const MIN = 1;
 const MAX = 8;
@@ -371,7 +371,7 @@ export default function CombatSetupPage() {
       // 4. Navigate to the board
       navigate(`/combat/${session.id}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong.");
+      setError(errorText(err, "Something went wrong."));
     } finally {
       setCreating(false);
     }

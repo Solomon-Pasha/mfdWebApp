@@ -6,7 +6,9 @@
 //
 // Rules (Movement): crossing into an adjacent zone costs (1 + Border)
 // shifts; moving within a zone is free. Zones are a grid and you step
-// north / east / south / west only. A border of -1 is impassable.
+// north / east / south / west only. A wall (border -1) is impassable. A merged
+// edge (Kamui: effective border -1 from a signed adjustment) is not a wall: the
+// two zones are one, so crossing costs 0 (see edgeBorder).
 //
 // Each zone stores its own side of a shared edge. The server mirrors edits
 // onto both sides, but if they ever disagree the higher value wins.
@@ -39,17 +41,39 @@ function dirBetween(from: CombatZone, to: CombatZone): CardinalDir | null {
   return DIRS.find(d => d.dx === dx && d.dy === dy)?.dir ?? null;
 }
 
-/** Effective border value of the edge between two adjacent zones
- *  (-1 = impassable), or null if they aren't adjacent. */
-export function sharedBorder(a: CombatZone, b: CombatZone): number | null {
+/**
+ * One shared edge's border, as the server reads it (mirrors
+ * CombatSession.EdgeState / EdgeCost). null = not adjacent; "wall" =
+ * impassable (a base −1 side, never changed by Kamui); otherwise the
+ * effective border, where −1 = merged (Kamui: the two zones are one, cost 0).
+ * A wall and a merge never give the same answer.
+ */
+export type EdgeBorder = number | "wall" | null;
+
+function adjustOf(z: CombatZone, dir: CardinalDir): number {
+  switch (dir) {
+    case "N": return z.adjustNorth ?? 0;
+    case "E": return z.adjustEast ?? 0;
+    case "S": return z.adjustSouth ?? 0;
+    case "W": return z.adjustWest ?? 0;
+  }
+}
+
+export function edgeBorder(a: CombatZone, b: CombatZone): EdgeBorder {
   const dir = dirBetween(a, b);
   if (!dir) return null;
   const x = borderOf(a, dir);
   const y = borderOf(b, OPPOSITE[dir]);
-  if (x < 0 || y < 0) return -1;
-  // Zone effects raise borders into / out of their zones (mirrors EdgeCost)
-  return Math.max(x, y, a.borderAtLeast ?? 0, b.borderAtLeast ?? 0)
+  if (x < 0 || y < 0) return "wall";
+  // Zone effects raise borders into / out of their zones, then Kamui adjusts, clamped at −1
+  const raw = Math.max(x, y, a.borderAtLeast ?? 0, b.borderAtLeast ?? 0)
     + Math.max(a.borderAdd ?? 0, b.borderAdd ?? 0);
+  return Math.max(-1, raw + adjustOf(a, dir));
+}
+
+/** True when the edge between two zones is merged (Kamui border −1). */
+export function isMerged(a: CombatZone, b: CombatZone): boolean {
+  return edgeBorder(a, b) === -1;
 }
 
 /**
@@ -62,6 +86,7 @@ export function jutsuMoveCost(zones: CombatZone[], from: CombatZone, to: CombatZ
   maxSteps: number, ignore: number, straight: boolean): number | null {
   if (from.id === to.id) return 0;
   const byPos = new Map(zones.map(z => [`${z.position.x},${z.position.y}`, z]));
+  const byId = new Map(zones.map(z => [z.id, z]));
   if (straight) {
     const dx = Math.sign(to.position.x - from.position.x), dy = Math.sign(to.position.y - from.position.y);
     if (dx !== 0 && dy !== 0) return null;
@@ -71,12 +96,29 @@ export function jutsuMoveCost(zones: CombatZone[], from: CombatZone, to: CombatZ
       if (!next) return null;
       const c = edgeCost(cur, next);
       if (c === null) return null;
-      steps++; borders += c - 1; cur = next;
+      // A merged edge (cost 0) is no zone step and no border points (mirrors JutsuMoveCost)
+      if (c > 0) steps++;
+      borders += Math.max(0, c - 1); cur = next;
     }
     return steps + Math.max(0, borders - ignore);
   }
+  // Merged zones are one zone: close each level over merged edges before the next step
+  const closeOverMerges = (level: Map<string, number>) => {
+    const queue = [...level.keys()];
+    while (queue.length > 0) {
+      const z = byId.get(queue.shift()!)!;
+      for (const d of DIRS) {
+        const n = byPos.get(`${z.position.x + d.dx},${z.position.y + d.dy}`);
+        if (!n || edgeCost(z, n) !== 0) continue;
+        const b = level.get(z.id)!;
+        const old = level.get(n.id);
+        if (old === undefined || b < old) { level.set(n.id, b); queue.push(n.id); }
+      }
+    }
+  };
   let best = new Map<string, number>([[from.id, 0]]);
-  const byId = new Map(zones.map(z => [z.id, z]));
+  closeOverMerges(best);
+  if (best.has(to.id)) return 0; // into a zone merged with the start: no step, no border
   let answer: number | null = null;
   for (let k = 1; k <= Math.max(1, maxSteps); k++) {
     const next = new Map<string, number>();
@@ -86,11 +128,12 @@ export function jutsuMoveCost(zones: CombatZone[], from: CombatZone, to: CombatZ
         const n = byPos.get(`${z.position.x + d.dx},${z.position.y + d.dy}`);
         if (!n) continue;
         const c = edgeCost(z, n);
-        if (c === null) continue;
+        if (c === null || c === 0) continue;
         const nb = b + c - 1;
         if (!next.has(n.id) || nb < next.get(n.id)!) next.set(n.id, nb);
       }
     }
+    closeOverMerges(next);
     best = next;
     const bb = best.get(to.id);
     if (bb !== undefined) {
@@ -103,8 +146,8 @@ export function jutsuMoveCost(zones: CombatZone[], from: CombatZone, to: CombatZ
 
 /** Shifts to step from one zone into an adjacent one, or null if impassable. */
 export function edgeCost(from: CombatZone, to: CombatZone): number | null {
-  const b = sharedBorder(from, to);
-  return b === null || b < 0 ? null : 1 + b;
+  const b = edgeBorder(from, to);
+  return b === null || b === "wall" ? null : 1 + b;
 }
 
 function neighbourLookup(zones: CombatZone[]) {

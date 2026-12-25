@@ -11,7 +11,7 @@
 
 import * as PIXI from "pixi.js";
 import type { ActiveConstruct, ActiveZoneEffect, CardinalDir, CombatEntity, CombatZone } from "../lib/types";
-import { sharedBorder } from "./movement";
+import { edgeBorder } from "./movement";
 
 // ── Tile dimensions ──────────────────────────────────────────────────────────
 
@@ -51,6 +51,7 @@ export const COL = {
   // Zone borders drawn on the board
   borderMark:       0xD9A44A,   // amber — border > 0 (costs extra shifts)
   borderWall:       0xD94A4A,   // red — impassable
+  borderMerged:     0x5CC8C0,   // teal — Kamui: merged (border −1), one zone
   // Jutsu on the board: zone effects (mist, wind walls, hazards), constructs
   zoneEffect:       0x6FA8C9,   // pale blue — zone effect tint
   zoneHazard:       0xC9A04A,   // ochre — zone effect that hurts
@@ -206,19 +207,35 @@ export function drawBorders(g: PIXI.Graphics, zones: CombatZone[]): void {
     for (const [dir, dx, dy] of [["E", 1, 0], ["S", 0, 1]] as const) {
       const n = byPos.get(`${col + dx},${row + dy}`);
       if (!n) continue;
-      const value = sharedBorder(z, n);
-      if (!value) continue;   // null (not adjacent) or 0 (open)
+      const value = edgeBorder(z, n);
+      if (value === null || value === 0) continue;   // not adjacent, or open
 
       const [[x0, y0], [x1, y1]] = edgeVerts(col, row, dir);
-      const wall = value < 0;
-      const colour = wall ? COL.borderWall : COL.borderMark;
+      // Three looks: wall (red, solid), merged by Kamui (teal, one zone, no ticks), raised (amber ticks)
+      if (value === "wall") {
+        g.moveTo(x0, y0).lineTo(x1, y1);
+        g.stroke({ color: 0x000000, width: 7, alpha: 0.45, cap: "round" });
+        g.moveTo(x0, y0).lineTo(x1, y1);
+        g.stroke({ color: COL.borderWall, width: 4, alpha: 0.95, cap: "round" });
+        continue;
+      }
+      if (value === -1) {
+        g.moveTo(x0, y0).lineTo(x1, y1);
+        g.stroke({ color: 0x000000, width: 6, alpha: 0.35, cap: "round" });
+        g.moveTo(x0, y0).lineTo(x1, y1);
+        g.stroke({ color: COL.borderMerged, width: 3, alpha: 0.9, cap: "round" });
+        // Two short gaps mark it as a seam, not a wall
+        const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+        g.circle(mx, my, 3).fill({ color: COL.borderMerged, alpha: 0.95 });
+        continue;
+      }
+      {
+        const colour = COL.borderMark;
+        g.moveTo(x0, y0).lineTo(x1, y1);
+        g.stroke({ color: 0x000000, width: 5, alpha: 0.45, cap: "round" });
+        g.moveTo(x0, y0).lineTo(x1, y1);
+        g.stroke({ color: colour, width: 2.5, alpha: 0.95, cap: "round" });
 
-      g.moveTo(x0, y0).lineTo(x1, y1);
-      g.stroke({ color: 0x000000, width: wall ? 7 : 5, alpha: 0.45, cap: "round" });
-      g.moveTo(x0, y0).lineTo(x1, y1);
-      g.stroke({ color: colour, width: wall ? 4 : 2.5, alpha: 0.95, cap: "round" });
-
-      if (!wall) {
         // Ticks perpendicular to the edge, spread along its middle
         const ticks = Math.min(value, 6);
         const len = Math.hypot(x1 - x0, y1 - y0);
@@ -550,6 +567,9 @@ export function drawBoardJutsu(
       const colour = left > 0 ? COL.construct : COL.constructBroken;
       ground.poly(diamond(z, 10)).stroke({ color: colour, width: 2.5, alpha: 0.85 });
       label(z, `${c.name} ${c.boxes.map(b => (b ? "■" : "□")).join("")}`, colour);
+    } else if (c.kind === "object") {
+      // A scene object: a label with its boxes, no shielding ring (it shields nobody)
+      label(z, `${c.name} ${c.boxes.map(b => (b ? "■" : "□")).join("")}`, COL.construct);
     } else {
       label(z, c.name, COL.construct);
     }

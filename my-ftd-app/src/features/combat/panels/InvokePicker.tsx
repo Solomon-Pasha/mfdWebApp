@@ -19,7 +19,7 @@
 import { ab, describeSkills, matchesSkill } from "../lib/abilities";
 import type { AbilityProfile, CombatAspect, CombatEntity, CombatZone } from "../lib/types";
 
-/** Mirrors InvokeRef in CombatController.cs — set exactly one field. */
+/** Mirrors InvokeRef in CombatDtos.cs — set exactly one field. */
 export interface InvokeRef {
   aspectId?: string;
   sheetAspect?: string;
@@ -101,6 +101,19 @@ export function invokeTotals(options: InvokeOption[], picked: InvokePicks, rank:
   return { chosen, fp, stress, bonus: chosen.length * ab(rank) };
 }
 
+/** The picker's running total. The bonus goes on the roll, so it is kept
+ *  apart from the Fate Points, which are only ever spent, never gained. */
+export function describeInvokes({ chosen, fp, stress, bonus }: ReturnType<typeof invokeTotals>, fatePoints: number): string {
+  if (chosen.length === 0) return `${fatePoints} FP available`;
+  const free = chosen.length - fp;
+  return [
+    `+${bonus} to the roll`,
+    free > 0 ? `${free} free tag${free === 1 ? "" : "s"}` : null,
+    fp > 0 ? `spends ${fp} of ${fatePoints} FP` : "no FP spent",
+    stress ? `${stress} stress` : null,
+  ].filter(Boolean).join(" · ");
+}
+
 /** Next count for a click: 0 → 1 → … → max → 0. */
 export function cyclePick(picked: InvokePicks, o: InvokeOption): InvokePicks {
   const next = new Map(picked);
@@ -119,15 +132,15 @@ interface InvokePickerProps {
 }
 
 export default function InvokePicker({ roller, options, picked, rank, onToggle }: InvokePickerProps) {
-  const { fp, bonus, stress, chosen } = invokeTotals(options, picked, rank);
-  const short = fp > roller.fatePoints;
+  const totals = invokeTotals(options, picked, rank);
+  const short = totals.fp > roller.fatePoints;
 
   return (
     <div style={st.wrap}>
       <div style={st.head}>
         <span>{roller.name} invokes</span>
         <span style={{ ...st.totals, color: short ? "#D94A4A" : "#8C8A7E" }}>
-          {chosen.length > 0 ? `+${bonus} · ` : ""}{fp}/{roller.fatePoints} FP{stress ? ` · ${stress} stress` : ""}
+          {describeInvokes(totals, roller.fatePoints)}
         </span>
       </div>
       {options.length === 0 ? (

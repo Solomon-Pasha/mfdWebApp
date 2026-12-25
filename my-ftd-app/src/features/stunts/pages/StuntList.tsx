@@ -3,7 +3,8 @@
 // Stunt registry tab on the main screen (rules: Stunts). Bloodlines (stunts
 // tagged stunt:Bloodline) are listed first, then stunts grouped by
 // category, each row showing XP cost, tags and its requirements. A search
-// box filters by name / requirement text. Rows link to the stunt editor;
+// box filters by name, description, category, requirement text and tags
+// (id or label), see shared/registry/search.ts. Rows link to the stunt editor;
 // canonical (seeded) stunts can be edited but not deleted, so they have no
 // delete button. Rule refusals (409) show amber, other errors red.
 // The page itself is the shared RegistryList.
@@ -12,6 +13,7 @@
 import { useMemo, useState } from "react";
 import RegistryList, { RowTag, rs, useRegistryDelete, type RegistryGroup } from "../../../shared/registry/RegistryList";
 import { getTag } from "../../../shared/tags";
+import { filterBySearch, tagFields } from "../../../shared/registry/search";
 import { STUNT_CATEGORIES, describePrerequisites, isBloodline, useStunts, type Stunt } from "../lib/stunts";
 
 interface StuntListProps {
@@ -29,13 +31,9 @@ export default function StuntList({ apiBaseUrl = "/api" }: StuntListProps) {
     return (id: number) => m.get(id);
   }, [stunts]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return stunts;
-    return stunts.filter((s) =>
-      [s.name, s.description ?? "", s.category, ...describePrerequisites(s.prerequisites, nameOf)]
-        .some((t) => t.toLowerCase().includes(q)));
-  }, [stunts, query, nameOf]);
+  const filtered = useMemo(() => filterBySearch(stunts, query, (s) => [
+    s.name, s.description, s.category, ...describePrerequisites(s.prerequisites, nameOf), ...tagFields(s.tags),
+  ]), [stunts, query, nameOf]);
 
   const groups = useMemo(() => {
     const rest = filtered.filter((s) => !isBloodline(s));
@@ -49,16 +47,10 @@ export default function StuntList({ apiBaseUrl = "/api" }: StuntListProps) {
     <RegistryList
       eyebrow="Stunt registry" title="Stunts & bloodlines" newLabel="+ New stunt" newTo="/stunts/new" newTone="green"
       maxWidth="820px"
-      toolbar={
-        <input
-          style={search}
-          placeholder="Filter by name, category or requirement…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-      }
+      search={{ value: query, onChange: setQuery, label: "Search stunts", placeholder: "Search by name, category, requirement or tag…" }}
+      registrySize={stunts.length}
       loadingText="Loading stunt registry…"
-      emptyText={stunts.length === 0 ? "No stunts in the registry yet." : "Nothing matches."}
+      emptyText="No stunts in the registry yet."
       loading={loading} error={error} notice={del.notice}
       groups={groups}
       linkTo={(s) => `/stunts/${s.id}`}
@@ -81,14 +73,9 @@ export default function StuntList({ apiBaseUrl = "/api" }: StuntListProps) {
         );
       }}
       renderMeta={(s) => <span style={{ color: "#B08D57" }}>{s.xpCost} xp</span>}
-      canDelete={(s) => !s.isCanonical}
+      canDelete={(s) => !s.isCanonical && !!s.canEdit}
       deleting={del.deleting}
       onDelete={del.remove}
     />
   );
 }
-
-const search: React.CSSProperties = {
-  width: "100%", boxSizing: "border-box", marginBottom: "1.25rem", background: "#1C1C22",
-  border: "1px solid #3A3A40", borderRadius: "4px", color: "#E8E3D3", padding: "0.5rem 0.75rem", fontSize: "13px",
-};

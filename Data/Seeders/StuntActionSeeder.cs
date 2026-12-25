@@ -80,16 +80,24 @@ public static class StuntActionSeeder
     private static readonly Action[] All =
     {
         // ── Kamui (known-stunts.md → Kamui) ─────────────────────────────────
-        new("Kamui: Space Stretch", "Kamui", "Resolve", JutsuType.Utility, 25,
-            "Stretch the space around you: Border +1 on a zone border around your zone or an adjacent zone. " +
-            "Lasts an hour or until cancelled (free).",
-            "Rules: a free action (25 CP) that allows up to 3 stretch / assist / hindrance uses until your next turn; " +
-            "borders may also be compressed by −1 (two Border −1 zones merge). Board: one +1 border per cast on a " +
-            "zone within 1 (Supplemental, reflexive — refund the action from the unit panel: free actions aren't " +
-            "tracked). Compression isn't supported by zone effects (they only raise borders). " + KamuiCost,
-            new[] { OneZone, Supplemental, Reflexive, AnHour },
+        // Kamui: Bend Space (replaces the old "Space Stretch" row for new databases; existing
+        // rows keep their zone effect and still work). Opened as a free action on the skills panel.
+        new("Kamui: Bend Space", "Kamui", "Resolve", JutsuType.Utility, 25,
+            "Bend the space around you: open it as a free action (25 CP, 1 physical stress) for 3 uses, " +
+            "until the start of your next turn. Each use moves one border between two zones next to yours " +
+            "+1 (stretch) or −1 (compress; two zones with Border −1 are one zone). Changes last for the fight " +
+            "or until you cancel them (free).",
+            "Rules: opening is free (on your turn, or reflexively off-turn). While open, each use changes one " +
+            "edge with at least one zone your own or next to yours (distance ≤ 1); the effective border can't go " +
+            "below −1; an impassable wall can't be changed. Stress from the opening that doesn't fit on the " +
+            "physical track is ignored (no Consequence): the GM applies a permanent −1 after recovery; Rapid " +
+            "Rejuvenation can't lower the track below the backlash already on it. " +
+            "Spatial Assist and Spatial Hindrance keep their own uses. Zone aspects, zone effects, hazards, " +
+            "barriers and the 16-unit limit stay per zone, not per merged group. " +
+            "Rules doc says the stretch lasts an hour; the board uses the settled ruling (whole fight, or until cancelled).",
+            new[] { Personal, Row("Casting Speed", "Free action"), Row("Duration", "Until your next turn (changes last the fight)") },
             new[] { StuntTags.Action, "role:Movement" },
-            new { zone = new { zones = F("flat", 1), border = F("flat", 1), borderMode = "add", tags = F("flat", 0) } }),
+            new { bendSpace = new { uses = 3 } }),
 
         new("Kamui: Spatial Assist", "Kamui", "Resolve", JutsuType.Buff, 25,
             "Bend space to help an ally (or yourself) within 1 zone dodge one attack: Athletics +⅔ Resolve.",

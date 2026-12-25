@@ -157,7 +157,7 @@ export const ALL_TAGS: TagDefinition[] = [
   { id: "stunt:Repeatable",     label: "Repeatable",        group: "Stunt", description: "Can be bought more than once (e.g. per element).",          appliesTo: ["stunt"] },
   { id: "stunt:NotPurchasable", label: "Not for sale",      group: "Stunt", description: "Granted by the story, not bought with XP.",                 appliesTo: ["stunt"] },
   { id: "stunt:Draft",          label: "Draft / withdrawn", group: "Stunt", description: "Draft or withdrawn; kept for reference.",                    appliesTo: ["stunt"] },
-  { id: "stunt:Action",         label: "Stunt action",      group: "Stunt", description: "A stunt's action as a jutsu (Kamui: Space Stretch): requires the stunt, costs no XP, level follows a skill.", appliesTo: ["jutsu"] },
+  { id: "stunt:Action",         label: "Stunt action",      group: "Stunt", description: "A stunt's action as a jutsu (Kamui: Bend Space): requires the stunt, costs no XP, level follows a skill.", appliesTo: ["jutsu"] },
 ];
 
 export type TagGroup = string;

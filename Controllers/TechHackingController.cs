@@ -4,6 +4,7 @@
 //
 //   POST   /api/research/projects              — start a new project
 //   GET    /api/research/projects/{id}         — get project state + day log
+//   GET    /api/research/projects/{id}/log     — day log as a plain-text download
 //   GET    /api/research/projects?characterId= — list character's projects
 //   POST   /api/research/projects/{id}/days    — resolve the next research day
 //   POST   /api/research/projects/{id}/flaw    — GM inputs flaw after failure
@@ -12,6 +13,8 @@
 
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using FatedToDie.Data;
 using FatedToDie.Middleware;
@@ -83,6 +86,73 @@ public sealed class TechHackingController : ControllerBase
     }
 
     // ------------------------------------------------------------------
+    // GET /api/research/projects/{id}/log
+    // The project header and one line per research day (DayNumber order),
+    // as a plain-text download. Copies the shape of the combat log download.
+    // ------------------------------------------------------------------
+    [HttpGet("projects/{id:int}/log")]
+    public async Task<IActionResult> DownloadLog(int id, CancellationToken ct)
+    {
+        var project = await _db.TechHackingProjects
+            .AsNoTracking()
+            .Include(p => p.Character)
+            .Include(p => p.Days.OrderBy(d => d.DayNumber))
+            .FirstOrDefaultAsync(p => p.Id == id, ct);
+
+        if (project is null)
+            return NotFound(new { message = $"No research project found with id {id}." });
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"Fated to Die — research log: {project.ProjectName}");
+        sb.AppendLine($"Character: {project.Character.Name}");
+        sb.AppendLine($"Element: {project.Element} · Type: {project.JutsuType}{(project.IsTweak ? " (tweak)" : "")} · Status: {project.Status}");
+        string completionOriginal = project.CompletionTarget != project.OriginalCompletionTarget
+            ? $" (original {project.OriginalCompletionTarget})"
+            : "";
+        sb.AppendLine($"Completion {project.CompletionProgress}/{project.CompletionTarget}{completionOriginal} · Refinement {project.RefinementProgress} · " +
+                      $"TN {project.CurrentTn}{(project.CurrentTn != project.OriginalTn ? $" (original {project.OriginalTn})" : "")}");
+        sb.AppendLine($"Exported {DateTimeOffset.UtcNow:yyyy-MM-dd HH:mm} UTC");
+        sb.AppendLine();
+
+        if (project.Days.Count == 0)
+            sb.AppendLine("(No research days have been rolled yet.)");
+
+        foreach (var d in project.Days)
+        {
+            string outcome = d.WasFailure
+                ? "failed"
+                : $"raw {d.RawShifts} shifts, usable {d.UsableShifts}, bought completion {d.CompletionBought}, refinement {d.RefinementBought}";
+            sb.AppendLine($"Day {d.DayNumber}: {d.CharacterTotal} = {d.CharacterBaseScore} + {d.ElementBonus} element + dice {Signed(d.CharacterDiceResult)} " +
+                          $"vs TN {d.TnTotal} = {d.TnAtRoll} + dice {Signed(d.TnDiceResult)} → {outcome}");
+
+            if (d.WasFailure)
+            {
+                bool flawEntered = d.FlawName != null || d.FlawDescription != null || d.TnReductionFromFlaw != 0;
+                if (flawEntered)
+                {
+                    string description = string.IsNullOrWhiteSpace(d.FlawDescription) ? "" : $" — {d.FlawDescription}";
+                    sb.AppendLine($"  Flaw: {d.FlawName ?? "(unnamed)"}{description} · TN reduction {d.TnReductionFromFlaw}");
+                }
+                else
+                {
+                    sb.AppendLine("  Flaw: not entered yet");
+                }
+            }
+        }
+
+        var safeName = string.Concat(project.ProjectName.Select(ch => char.IsLetterOrDigit(ch) ? ch : '-')).Trim('-');
+        if (safeName.Length == 0) safeName = "research";
+        return File(
+            Encoding.UTF8.GetBytes(sb.ToString()),
+            "text/plain; charset=utf-8",
+            $"{safeName}-research-log.txt");
+    }
+
+    /// <summary>A dice total with its sign shown, e.g. "+2", "-1", "0".</summary>
+    private static string Signed(int n) =>
+        n > 0 ? "+" + n.ToString(CultureInfo.InvariantCulture) : n.ToString(CultureInfo.InvariantCulture);
+
+    // ------------------------------------------------------------------
     // POST /api/research/projects
     // ------------------------------------------------------------------
     [HttpPost("projects")]
@@ -129,6 +199,7 @@ public sealed class TechHackingController : ControllerBase
             OriginalTn = request.OriginalTn,
             CurrentTn = request.OriginalTn,
             CompletionTarget = request.CompletionTarget,
+            OriginalCompletionTarget = request.CompletionTarget,
             CompletionProgress = 0,
             RefinementProgress = 0,
             DefaultPolicy = request.DefaultPolicy,
@@ -344,7 +415,7 @@ public sealed class TechHackingController : ControllerBase
         var flawApplication = TechHackingEngine.ApplyFlaw(
             currentTn: project.CurrentTn,
             originalTn: project.OriginalTn,
-            currentCompletionTarget: project.CompletionTarget,
+            originalCompletionTarget: project.OriginalCompletionTarget,
             completionProgress: project.CompletionProgress,
             tnReduction: request.TnReduction
         );

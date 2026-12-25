@@ -69,11 +69,12 @@ public sealed class StuntEntity
     public List<StuntAccessEntity> Access { get; set; } = new();
 }
 
-/// <summary>A player who can see / edit / take a non-canonical stunt.</summary>
-public sealed class StuntAccessEntity
+/// <summary>A player who can see and take a non-canonical stunt.</summary>
+public sealed class StuntAccessEntity : IAccessGrant
 {
     public int StuntId { get; set; }
     public required string PlayerId { get; set; }
+    public required string GrantedById { get; set; }
     public DateTimeOffset GrantedAt { get; set; }
 
     public StuntEntity Stunt { get; set; } = null!;

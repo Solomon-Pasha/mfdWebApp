@@ -12,6 +12,7 @@
 //   Zones:             full zones (16 units) are shown but can't be chosen.
 // ---------------------------------------------------------------------------
 
+import { errorText } from "../../../shared/api";
 import { useMemo, useState } from "react";
 import {
   MAX_ENTITIES_PER_ZONE,
@@ -67,7 +68,7 @@ export default function AddCharacterDialog({
       await onAdd(selected.id, targetZone.id);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't add character.");
+      setError(errorText(err, "Couldn't add character."));
     } finally {
       setSubmitting(false);
     }

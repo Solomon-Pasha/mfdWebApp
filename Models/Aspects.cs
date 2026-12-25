@@ -1,6 +1,7 @@
 // ---------------------------------------------------------------------------
 // Aspects.cs
-// Aspects and Fate Points for Fated to Die.
+// Aspects on a character sheet. Invokes and Fate Points in combat are in
+// Combat/CombatModels.cs (CombatAspect) and CombatController.PlanInvokes.
 //
 // Key rules encoded here (see "Aspects" and "Fate Points" sections):
 // - Aspects are TRUE: they affect the fiction whether or not anyone spends
@@ -68,73 +69,4 @@ public sealed class Aspect
     /// only by Fate Point supply), so this stays empty for those.
     /// </summary>
     public HashSet<string> InvokedThisSceneBy { get; init; } = new();
-}
-
-/// <summary>
-/// The result of successfully invoking an Aspect — a bonus to a roll. Per
-/// the rules: +1 automatically, plus +1 per 10 points of the *unmodified*
-/// skill rank being used, rounded down. Use
-/// <see cref="Skills.AspectBonusForRank"/> to compute this from a rank.
-/// </summary>
-public sealed record AspectInvocationResult
-{
-    public required string AspectId { get; init; }
-    public required int Bonus { get; init; } // equals Skills.AspectBonusForRank(unmodifiedSkillRank)
-    public required bool CostFatePoint { get; init; } // false if this was a free tag instead
-}
-
-/// <summary>
-/// A Compel — the QM (or another player) imposes a complication tied to
-/// one of your Aspects, typically in exchange for a Fate Point to you.
-/// Per the rules, the QM has final discretion on both spending and earning.
-/// </summary>
-public sealed record Compel
-{
-    public required string Id { get; init; }
-    public required string AspectId { get; init; }
-    public required string CharacterId { get; init; } // who is being compelled
-    public required string Description { get; init; } // the complication being imposed
-    public int FatePointsAwarded { get; init; } = 1;
-    public bool Accepted { get; init; } // character/player can refuse a compel (GM discretion applies)
-}
-
-// ---------------------------------------------------------------------------
-// Fate Points
-// ---------------------------------------------------------------------------
-
-public enum FatePointSpendType
-{
-    Reroll,        // reroll all dice on one roll, keeping original modifiers
-    InvokeAspect,
-    FlatBonus,     // half the Aspect Bonus, rounded down, when no relevant Aspect exists
-    Declaration    // assert a plausibly-true minor detail about the scene
-}
-
-public sealed record FatePointTransaction
-{
-    public required string Id { get; init; }
-    public required string CharacterId { get; init; }
-    public required int Delta { get; init; } // positive = earned, negative = spent
-    public required string Reason { get; init; } // e.g. "Invoked 'Will of Fire'", "Took a Consequence"
-    public FatePointSpendType? SpendType { get; init; } // present when Delta < 0
-    public string? RelatedAspectId { get; init; }
-    public required DateTimeOffset Timestamp { get; init; }
-}
-
-public sealed record FatePointLedger
-{
-    public required string CharacterId { get; init; }
-    public required int Current { get; init; }
-    public required IReadOnlyList<FatePointTransaction> History { get; init; }
-}
-
-public static class FatePoints
-{
-    /// <summary>
-    /// Flat bonus fallback when no relevant Aspect can be found. Per the
-    /// rules this costs a Fate Point for half (rounded down) of what an
-    /// Aspect invocation would give.
-    /// </summary>
-    public static int FlatBonusFromFatePoint(int unmodifiedSkillRank) =>
-        Skills.FlatBonusForRank(unmodifiedSkillRank);
 }

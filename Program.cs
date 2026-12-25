@@ -40,6 +40,7 @@ builder.Services.AddScoped<RequireAuthFilter>();
 builder.Services.AddScoped<RequireAdminFilter>();
 builder.Services.AddScoped<CharacterAccessFilter>();
 builder.Services.AddSingleton<FatedToDie.Combat.CombatSessionStore>();
+builder.Services.AddSingleton<FriendCodeGuard>();
 // Google Sheets import: redirects are followed by hand so only Google's hosts are reached.
 builder.Services.AddHttpClient(FatedToDie.Controllers.SheetImportController.ClientName)
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
@@ -62,6 +63,8 @@ using (var scope = app.Services.CreateScope())
     await SkillSeeder.SeedAsync(db);
     await KnownJutsuSeeder.SeedAsync(db);   // insert-only: never overwrites edited jutsu
     await KnownStuntSeeder.SeedAsync(db);   // insert-only; after jutsu so prerequisites can link them
+    await ItemSeeder.SeedAsync(db);         // insert-only: common weapons
+    await FriendCodes.BackfillAsync(db);    // accounts from before the Social tab
 }
 
 app.UseForwardedHeaders();

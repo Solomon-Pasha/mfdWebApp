@@ -85,6 +85,7 @@ public sealed class AuthController : ControllerBase
             IsAdmin = isFirstUser,
             IsDisabled = false,
             CreatedAt = DateTimeOffset.UtcNow,
+            FriendCode = await FriendCodes.NewAsync(_db, ct),
         };
 
         var (session, token) = CreateSession(user.Id);

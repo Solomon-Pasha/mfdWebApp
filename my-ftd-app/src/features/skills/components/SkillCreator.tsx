@@ -15,7 +15,7 @@ import { SKILL_TAGS, parseTags } from "../../../shared/tags";
 import TagSelector from "../../../shared/TagSelector";
 import PrerequisitesEditor, { cleanPrerequisites } from "../../stunts/components/PrerequisitesEditor";
 import { EMPTY_PREREQUISITES, parsePrerequisites, type StuntPrerequisites } from "../../stunts/lib/stunts";
-import { api } from "../../../shared/api";
+import { api, errorText } from "../../../shared/api";
 
 interface SkillCreatorProps {
   apiBaseUrl?: string;
@@ -85,7 +85,7 @@ export default function SkillCreator({
       })
       .catch((err) => {
         if (cancelled) return;
-        setLoadError(err instanceof Error ? err.message : "Failed to load skill.");
+        setLoadError(errorText(err, "Failed to load skill."));
         setLoading(false);
       });
 
@@ -140,7 +140,7 @@ export default function SkillCreator({
         setMultiplierPreset(1.0); setCustomMultiplier("1.0");
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong.");
+      setError(errorText(err, "Something went wrong."));
     } finally {
       setSubmitting(false);
     }

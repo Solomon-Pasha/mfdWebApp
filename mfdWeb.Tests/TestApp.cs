@@ -5,7 +5,8 @@
 // database (fatedtodie.db) is never opened: the connection string is
 // overridden twice and checked before any test runs.
 //
-// Users are inserted straight into that database: an admin, Alice and Bob.
+// Users are inserted straight into that database: an admin, Alice and Bob
+// (who are friends, so they can share). NewUser() adds a stranger.
 // All HTTP test classes share one app (collection "api"), so tests use
 // Unique() names and never count rows in a whole table.
 // ---------------------------------------------------------------------------
@@ -49,22 +50,46 @@ public sealed class TestApp : WebApplicationFactory<Program>
                 throw new InvalidOperationException("Tests must run on the temporary database.");
             foreach (var (id, admin) in new[] { (AdminId, true), (AliceId, false), (BobId, false) })
             {
-                db.Users.Add(new UserEntity
-                {
-                    Id = id, Username = id, PasswordHash = "unused", IsAdmin = admin, CreatedAt = DateTimeOffset.UtcNow,
-                });
-                db.Sessions.Add(new SessionEntity
-                {
-                    Id = "session-" + id, UserId = id, CreatedAt = DateTimeOffset.UtcNow,
-                    ExpiresAt = DateTimeOffset.UtcNow.AddHours(1),
-                });
+                AddUser(db, id, admin);
             }
+            db.Friendships.Add(new FriendshipEntity
+            {
+                UserAId = AliceId, UserBId = BobId, RequestedById = AliceId, Accepted = true, CreatedAt = DateTimeOffset.UtcNow,
+            });
             db.SaveChanges();
         }
         Admin = ClientFor(AdminId);
         Alice = ClientFor(AliceId);
         Bob = ClientFor(BobId);
         Anonymous = ClientFor(null);
+    }
+
+    private static void AddUser(FatedToDieDbContext db, string id, bool admin)
+    {
+        db.Users.Add(new UserEntity
+        {
+            Id = id, Username = id, PasswordHash = "unused", IsAdmin = admin, CreatedAt = DateTimeOffset.UtcNow,
+            FriendCode = FriendCodes.NewAsync(db).Result,
+        });
+        db.Sessions.Add(new SessionEntity
+        {
+            Id = "session-" + id, UserId = id, CreatedAt = DateTimeOffset.UtcNow,
+            ExpiresAt = DateTimeOffset.UtcNow.AddHours(1),
+        });
+    }
+
+    public sealed record Player(string Id, string Code, HttpClient Http);
+
+    /// <summary>A signed-in player with no friends and nothing of their own.</summary>
+    public async Task<Player> NewUser()
+    {
+        var id = $"p{Guid.NewGuid():N}";
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<FatedToDieDbContext>();
+        AddUser(db, id, false);
+        await db.SaveChangesAsync();
+        var http = ClientFor(id);
+        return new Player(id, (await http.Get("/api/social")).Str("code"), http);
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)

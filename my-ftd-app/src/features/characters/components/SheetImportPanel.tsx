@@ -11,7 +11,7 @@ import { useState } from "react";
 import { matchSheet, parseCsv, readSheet, type MatchJutsu, type MatchSkill, type MatchStunt, type ParsedSheet, type SheetMatch } from "../lib/sheetImport";
 import { createCustomSkill } from "../../skills/lib/createSkill";
 import { createBlankJutsu, type CreatedJutsu } from "../../jutsu/lib/createBlankJutsu";
-import { api } from "../../../shared/api";
+import { api, errorText } from "../../../shared/api";
 
 export interface SheetImportResult {
   sheet: ParsedSheet;
@@ -53,7 +53,7 @@ export default function SheetImportPanel({ apiBaseUrl, userId, skills, jutsu, st
         throw new Error("No skills found on that tab. It needs a “Skills” heading with a “Level” column beside it. If the character is on another tab, open that tab and copy its address.");
       setSheet(parsed);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't read the sheet.");
+      setError(errorText(err, "Couldn't read the sheet."));
     } finally {
       setBusy(false);
     }
@@ -71,7 +71,7 @@ export default function SheetImportPanel({ apiBaseUrl, userId, skills, jutsu, st
           ranks[await createCustomSkill(apiBaseUrl, s)] = s.level;
           created++;
         } catch (err) {
-          failed.push(`${s.name}: ${err instanceof Error ? err.message : "failed"}`);
+          failed.push(`${s.name}: ${errorText(err, "failed")}`);
         }
       }
     }
@@ -84,7 +84,7 @@ export default function SheetImportPanel({ apiBaseUrl, userId, skills, jutsu, st
           levels[made.id] = j.level;
           createdJutsu.push(made);
         } catch (err) {
-          failed.push(`${j.name}: ${err instanceof Error ? err.message : "failed"}`);
+          failed.push(`${j.name}: ${errorText(err, "failed")}`);
         }
       }
     }

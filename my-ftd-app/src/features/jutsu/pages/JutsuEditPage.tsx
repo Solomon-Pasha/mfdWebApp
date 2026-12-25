@@ -6,6 +6,7 @@
 // ---------------------------------------------------------------------------
 
 import { useNavigate, useParams } from "react-router";
+import EditGuard from "../../../shared/EditGuard";
 import JutsuCreator from "../components/JutsuCreator";
 import StuntLinks from "../../stunts/components/StuntLinks";
 import { useAuth } from "../../auth/AuthContext.tsx";
@@ -20,12 +21,14 @@ export default function JutsuEditPage() {
 
   return (
     <div style={{ fontFamily: "'IBM Plex Sans', sans-serif", background: "#15151A", color: "#E8E3D3", minHeight: "100vh", padding: "1.5rem" }}>
-      <JutsuCreator
-        jutsuId={jutsuId}
-        creatorId={isNew ? user!.id : undefined}
-        onCreated={() => navigate("/characters")}
-        onSaved={() => navigate("/characters")}
-      />
+      <EditGuard url={jutsuId === undefined ? null : `/api/jutsu/${jutsuId}`} noun="jutsu">
+        <JutsuCreator
+          jutsuId={jutsuId}
+          creatorId={isNew ? user!.id : undefined}
+          onCreated={() => navigate("/characters")}
+          onSaved={() => navigate("/characters")}
+        />
+      </EditGuard>
       {jutsuId !== undefined && <StuntLinks kind="jutsu" jutsuId={jutsuId} />}
     </div>
   );

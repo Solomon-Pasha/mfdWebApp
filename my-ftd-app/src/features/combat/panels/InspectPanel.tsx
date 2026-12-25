@@ -14,6 +14,9 @@
 import { useState, useRef, useCallback } from "react";
 import type { ActiveConstruct, ActiveZoneEffect, CombatAspect, CombatEntity, CombatZone, CardinalDir, Severity, StressTrack, StressTrackKind } from "../lib/types";
 import { MAX_ENTITIES_PER_ZONE } from "../lib/types";
+import type { KamuiEdge } from "../lib/types";
+import { DIRS, edgeBorder } from "../board/movement";
+import { neighbourZone, zoneDistance } from "../lib/zones";
 import { bonusColour, signed } from "../../../shared/bonus/format";
 import { buffTargetText, buffValue, describeSkills } from "../lib/abilities";
 
@@ -161,6 +164,76 @@ function untilText(last: number | null | undefined, round: number) {
 
 // ── Zone panel ───────────────────────────────────────────────────────────────
 
+/** Kamui controls for a zone's edges (CombatController.Kamui.cs). */
+export interface KamuiControls {
+  /** Uses left on the open Kamui (0 = closed). */
+  uses: number;
+  /** The unit with Kamui open: its zone decides which edges it may change. */
+  userZone: CombatZone | null;
+  zones: CombatZone[];
+  edges: KamuiEdge[];
+  onBend?: (dir: CardinalDir, delta: number) => void;
+  onCancel?: (dir: CardinalDir) => void;
+}
+
+const kz = {
+  head:  { color: "#8C8A7E", fontSize: 11, marginTop: 6 } as React.CSSProperties,
+  row:   { display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", fontSize: 12, color: "#C9C6B8", marginTop: 4 } as React.CSSProperties,
+  label: { color: "#8C8A7E", minWidth: 120 } as React.CSSProperties,
+  merged: { color: "#5CC8C0" } as React.CSSProperties,
+  btn:   { background: "transparent", color: "#B08D57", borderRadius: 3, padding: "1px 6px", cursor: "pointer", fontSize: 11, fontFamily: "IBM Plex Mono, monospace", border: "1px solid #3A3A40" } as React.CSSProperties,
+  off:   { opacity: 0.4, cursor: "default" } as React.CSSProperties,
+};
+
+/** Stretch / compress / cancel rows for the edges of a zone. Stretch and compress
+ *  show only when Kamui is open and the edge touches the user's zone or one next
+ *  to it; the server re-checks everything. */
+function KamuiEdgeRows({ zone, kamui }: { zone: CombatZone; kamui: KamuiControls }) {
+  const rows = DIRS.map(d => {
+    const n = neighbourZone(kamui.zones, zone, d.dir);
+    if (!n) return null;
+    const value = edgeBorder(zone, n);
+    if (value === null) return null;
+    const changes = kamui.edges.filter(e =>
+      (e.zoneAId === zone.id && e.zoneBId === n.id) || (e.zoneAId === n.id && e.zoneBId === zone.id));
+    const near = !!kamui.userZone
+      && Math.min(zoneDistance(kamui.userZone, zone, kamui.zones), zoneDistance(kamui.userZone, n, kamui.zones)) <= 1;
+    const canBend = kamui.uses > 0 && value !== "wall" && near;
+    const merged = value === -1;
+    if (!canBend && changes.length === 0 && !merged) return null;
+    return (
+      <div key={d.dir} style={kz.row}>
+        <span style={kz.label}>{d.dir} → {n.label}</span>
+        <span style={merged ? kz.merged : undefined}>
+          {value === "wall" ? "wall" : merged ? "one zone (merged)" : `border ${value}`}
+        </span>
+        {kamui.onBend && canBend && (
+          <button style={kz.btn} onClick={e => { e.stopPropagation(); kamui.onBend?.(d.dir, 1); }}
+            title="Kamui: +1 on this border (stays for the fight, or until cancelled)">stretch +1</button>
+        )}
+        {kamui.onBend && canBend && (
+          <button style={{ ...kz.btn, ...(merged ? kz.off : {}) }} disabled={merged}
+            onClick={e => { e.stopPropagation(); kamui.onBend?.(d.dir, -1); }}
+            title={merged ? "Already one zone (border −1)" : "Kamui: −1 on this border (two zones at −1 are one)"}>compress −1</button>
+        )}
+        {kamui.onCancel && changes.length > 0 && (
+          <button style={kz.btn} onClick={e => { e.stopPropagation(); kamui.onCancel?.(d.dir); }}
+            title="Undo Kamui's changes on this border (free)">cancel</button>
+        )}
+      </div>
+    );
+  }).filter(Boolean);
+  if (rows.length === 0) return null;
+  return (
+    <>
+      <p style={kz.head}>
+        Kamui{kamui.uses > 0 ? ` · ${kamui.uses} use${kamui.uses === 1 ? "" : "s"} left` : " · closed"}
+      </p>
+      {rows}
+    </>
+  );
+}
+
 interface ZonePanelProps {
   zone: CombatZone;
   x: number;
@@ -172,6 +245,8 @@ interface ZonePanelProps {
   onAddCharacter?: () => void;
   /** Sets a border (mirrored onto the neighbouring zone). Omit for read-only. */
   onSetBorder?: (dir: CardinalDir, value: number) => void;
+  /** Kamui: stretch / compress / cancel rows on this zone's edges. */
+  kamui?: KamuiControls;
   /** Zone effects covering this zone (Wind Wall, mist, hazards). */
   zoneEffects?: ActiveZoneEffect[];
   /** Constructs in this zone (barriers, persistent jutsu). */
@@ -180,21 +255,49 @@ interface ZonePanelProps {
   round?: number;
   onEndZoneEffect?: (effectId: string) => void;
   onEndConstruct?: (constructId: string) => void;
-  /** GM: put stress on a barrier by hand. */
+  /** GM: put stress on a barrier or object by hand. */
   onDamageConstruct?: (constructId: string, amount: number) => void;
+  /** GM: place a scene object (door, vase, crate) in this zone. */
+  onAddObject?: (name: string, durability: number) => void;
+  /** Attack an object with the active unit (opens the object attack dialog). */
+  onAttackObject?: (constructId: string) => void;
+  /** There is a unit to attack with. */
+  canAttackObject?: boolean;
 }
 
 const BORDER_MIN = -1;   // impassable
 const BORDER_MAX = 20;
+
+/** GM: name and Durability for a new scene object in this zone. */
+function AddObjectRow({ onAdd }: { onAdd: (name: string, durability: number) => void }) {
+  const [name, setName] = useState("");
+  const [durability, setDurability] = useState("50");
+  const dur = parseInt(durability, 10);
+  const ok = name.trim() !== "" && Number.isInteger(dur) && dur >= 1 && dur <= 1000;
+  const field: React.CSSProperties = {
+    background: "#15151A", border: "1px solid #3A3A40", borderRadius: "3px", color: "#E8E3D3",
+    fontSize: "12px", padding: "2px 4px",
+  };
+  return (
+    <div style={{ display: "flex", gap: "4px", alignItems: "center", marginTop: "4px" }}>
+      <input style={{ ...field, flex: 1, minWidth: 0 }} placeholder="Object (door, vase…)" value={name}
+        onChange={e => setName(e.target.value)} />
+      <input style={{ ...field, width: "56px" }} type="number" min={1} max={1000} title="Durability (TN and stress)"
+        value={durability} onChange={e => setDurability(e.target.value)} />
+      <button style={p.buffRemove} disabled={!ok}
+        onClick={() => { onAdd(name.trim(), dur); setName(""); }}>Add object</button>
+    </div>
+  );
+}
 
 function borderText(v: number) {
   return v < 0 ? "wall" : String(v);
 }
 
 export function ZonePanel({
-  zone, x, y, highlightEdge, onHighlight, onClose, onAddCharacter, onSetBorder,
+  zone, x, y, highlightEdge, onHighlight, onClose, onAddCharacter, onSetBorder, kamui,
   zoneEffects = [], constructs = [], nameOf = id => id, round = 0,
-  onEndZoneEffect, onEndConstruct, onDamageConstruct,
+  onEndZoneEffect, onEndConstruct, onDamageConstruct, onAddObject, onAttackObject, canAttackObject,
 }: ZonePanelProps) {
   const count = zone.entityIds.length;
   const full  = count >= MAX_ENTITIES_PER_ZONE;
@@ -262,6 +365,7 @@ export function ZonePanel({
           ? ` · jutsu: ${zone.borderAtLeast ? `at least ${zone.borderAtLeast}` : ""}${zone.borderAtLeast && zone.borderAdd ? ", " : ""}${zone.borderAdd ? `+${zone.borderAdd}` : ""} on every side`
           : ""}
       </p>
+      {kamui && <KamuiEdgeRows zone={zone} kamui={kamui} />}
 
       {(zoneEffects.length > 0 || constructs.length > 0) && <p style={p.sectionHead}>Jutsu here</p>}
       {zoneEffects.map(e => (
@@ -290,22 +394,29 @@ export function ZonePanel({
             <span style={p.buffSub}>
               {c.kind === "barrier"
                 ? `barrier · TN ${c.tn} · ${c.boxes.map(b => (b ? "■" : "□")).join("")}`
-                : "persistent — no CP to use again"}
-              {" · "}from {nameOf(c.casterId)}
+                : c.kind === "object"
+                  ? `object · TN ${c.tn} · ${c.boxes.map(b => (b ? "■" : "□")).join("")}`
+                  : "persistent — no CP to use again"}
+              {c.casterId ? ` · from ${nameOf(c.casterId)}` : " · placed by the GM"}
               {c.protectedIds.length ? ` · shields ${c.protectedIds.map(nameOf).join(", ")}` : ""}
               {c.trappedIds.length ? ` · holds ${c.trappedIds.map(nameOf).join(", ")}` : ""}
               {" · "}{untilText(c.expiresAfterRound, round)}
             </span>
           </span>
-          {c.kind === "barrier" && onDamageConstruct && (
-            <button style={p.buffRemove} title="GM: 1 stress to the barrier"
+          {c.kind === "object" && onAttackObject && canAttackObject && (
+            <button style={p.buffRemove} title="Attack it with the active unit"
+              onClick={() => onAttackObject(c.id)}>Attack</button>
+          )}
+          {(c.kind === "barrier" || c.kind === "object") && onDamageConstruct && (
+            <button style={p.buffRemove} title="GM: 1 stress to it"
               onClick={() => onDamageConstruct(c.id, 1)}>−1</button>
           )}
           {onEndConstruct && (
-            <button style={p.buffRemove} onClick={() => onEndConstruct(c.id)} title="Break / dismiss it now">✕</button>
+            <button style={p.buffRemove} onClick={() => onEndConstruct(c.id)} title={c.kind === "object" ? "Destroy it now" : "Break / dismiss it now"}>✕</button>
           )}
         </div>
       ))}
+      {onAddObject && <AddObjectRow onAdd={onAddObject} />}
 
       <p style={p.sectionHead}>Zone aspects</p>
       {zone.zoneAspects.length === 0
@@ -383,16 +494,24 @@ export function EntityCondition({ entity }: { entity: CombatEntity }) {
       {(["Physical", "Mental"] as StressTrackKind[]).map(track => (
         <div key={track} style={p.consTrack}>
           <span style={p.consTrackLabel}>{track}</span>
-          {SEVERITIES.map(({ sev, penalty }) => {
-            const c = entity.consequences.find(x => x.track === track && x.severity === sev);
-            return (
-              <div key={sev} style={{ ...p.consequenceRow, opacity: c ? 1 : 0.5 }}>
-                <span style={{ ...p.sevBadge, color: SEV_COLOUR[sev], borderColor: SEV_COLOUR[sev] }}>
-                  {sev} {penalty}
-                </span>
-                <span style={c ? p.consequenceText : p.empty}>{c ? c.text : "open"}</span>
-              </div>
-            );
+          {SEVERITIES.flatMap(({ sev, penalty }) => {
+            const taken = entity.consequences.filter(x => x.track === track && x.severity === sev);
+            // Mild has one slot plus the extra at key skill 60+; the others have one
+            const slots = sev === "Mild"
+              ? (track === "Physical" ? entity.physicalMildSlots : entity.mentalMildSlots)
+              : 1;
+            return Array.from({ length: Math.max(slots, taken.length) }, (_, i) => {
+              const c = taken[i];
+              const used = c !== undefined;
+              return (
+                <div key={`${sev}-${i}`} style={{ ...p.consequenceRow, opacity: used ? 1 : 0.5 }}>
+                  <span style={{ ...p.sevBadge, color: SEV_COLOUR[sev], borderColor: SEV_COLOUR[sev] }}>
+                    {sev} {penalty}
+                  </span>
+                  <span style={used ? p.consequenceText : p.empty}>{used ? c.text : "open"}</span>
+                </div>
+              );
+            });
           })}
         </div>
       ))}
@@ -472,7 +591,9 @@ export function EntityDetails({ entity, round, nameOf, onRemoveBuff, onToggleAlt
               <span style={p.buffText}>
                 {a.sourceName}
                 <span style={p.buffSub}>
-                  {a.ablative ? "ablative" : "non-ablative"}{a.energy ? " · vs energy too" : " · not vs energy"}
+                  {a.ablative ? "ablative" : "non-ablative"}
+                  {a.stopsPhysical === false ? " · vs energy only" : a.energy ? " · vs energy too" : " · not vs energy"}
+                  {a.itemId != null ? ` · worn, −${3 * a.rating} to Athletics, Taijutsu, Melee and Ranged Weapons` : ""}
                   {" · "}{until(a.expiresAfterRound)}
                 </span>
               </span>

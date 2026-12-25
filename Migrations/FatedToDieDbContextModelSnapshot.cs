@@ -27,10 +27,14 @@ namespace mfdWeb.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("GrantedById")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTimeOffset>("GrantedAt")
                         .HasColumnType("TEXT");
 
-                    b.HasKey("CharacterId", "PlayerId");
+                    b.HasKey("CharacterId", "PlayerId", "GrantedById");
 
                     b.HasIndex("PlayerId");
 
@@ -208,6 +212,128 @@ namespace mfdWeb.Migrations
                     b.ToTable("CharacterVersions");
                 });
 
+            modelBuilder.Entity("FatedToDie.Data.FriendshipEntity", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("Accepted")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RequestedById")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UserAId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UserBId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserBId");
+
+                    b.HasIndex("UserAId", "UserBId")
+                        .IsUnique();
+
+                    b.ToTable("Friendships");
+                });
+
+            modelBuilder.Entity("FatedToDie.Data.ItemAccessEntity", b =>
+                {
+                    b.Property<int>("ItemId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("PlayerId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GrantedById")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset>("GrantedAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ItemId", "PlayerId", "GrantedById");
+
+                    b.HasIndex("PlayerId");
+
+                    b.ToTable("ItemAccess");
+                });
+
+            modelBuilder.Entity("FatedToDie.Data.ItemEntity", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("Ablative")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ArmorRating")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ArmorStops")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatorId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Description")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("IsCanonical")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("Melee")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Notes")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Range")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("Ranged")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("WeaponRating")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("Items");
+                });
+
             modelBuilder.Entity("FatedToDie.Data.JutsuAccessEntity", b =>
                 {
                     b.Property<int>("JutsuId")
@@ -217,10 +343,14 @@ namespace mfdWeb.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("GrantedById")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTimeOffset>("GrantedAt")
                         .HasColumnType("TEXT");
 
-                    b.HasKey("JutsuId", "PlayerId");
+                    b.HasKey("JutsuId", "PlayerId", "GrantedById");
 
                     b.HasIndex("PlayerId");
 
@@ -319,6 +449,29 @@ namespace mfdWeb.Migrations
                     b.ToTable("Sessions");
                 });
 
+            modelBuilder.Entity("FatedToDie.Data.SkillAccessEntity", b =>
+                {
+                    b.Property<int>("SkillId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("PlayerId")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GrantedById")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset>("GrantedAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("SkillId", "PlayerId", "GrantedById");
+
+                    b.HasIndex("PlayerId");
+
+                    b.ToTable("SkillAccess");
+                });
+
             modelBuilder.Entity("FatedToDie.Data.SkillEntity", b =>
                 {
                     b.Property<int>("Id")
@@ -379,10 +532,14 @@ namespace mfdWeb.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("GrantedById")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTimeOffset>("GrantedAt")
                         .HasColumnType("TEXT");
 
-                    b.HasKey("StuntId", "PlayerId");
+                    b.HasKey("StuntId", "PlayerId", "GrantedById");
 
                     b.HasIndex("PlayerId");
 
@@ -561,6 +718,9 @@ namespace mfdWeb.Migrations
                     b.Property<int>("JutsuType")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int>("OriginalCompletionTarget")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int>("OriginalTn")
                         .HasColumnType("INTEGER");
 
@@ -603,6 +763,10 @@ namespace mfdWeb.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("FriendCode")
+                        .HasMaxLength(10)
+                        .HasColumnType("TEXT");
+
                     b.Property<bool>("IsAdmin")
                         .HasColumnType("INTEGER");
 
@@ -622,6 +786,9 @@ namespace mfdWeb.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("FriendCode")
+                        .IsUnique();
 
                     b.HasIndex("Username")
                         .IsUnique();
@@ -700,6 +867,36 @@ namespace mfdWeb.Migrations
                     b.Navigation("Character");
                 });
 
+            modelBuilder.Entity("FatedToDie.Data.FriendshipEntity", b =>
+                {
+                    b.HasOne("FatedToDie.Data.UserEntity", "UserA")
+                        .WithMany()
+                        .HasForeignKey("UserAId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("FatedToDie.Data.UserEntity", "UserB")
+                        .WithMany()
+                        .HasForeignKey("UserBId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("UserA");
+
+                    b.Navigation("UserB");
+                });
+
+            modelBuilder.Entity("FatedToDie.Data.ItemAccessEntity", b =>
+                {
+                    b.HasOne("FatedToDie.Data.ItemEntity", "Item")
+                        .WithMany("Access")
+                        .HasForeignKey("ItemId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Item");
+                });
+
             modelBuilder.Entity("FatedToDie.Data.JutsuAccessEntity", b =>
                 {
                     b.HasOne("FatedToDie.Data.JutsuEntity", "Jutsu")
@@ -730,6 +927,17 @@ namespace mfdWeb.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("FatedToDie.Data.SkillAccessEntity", b =>
+                {
+                    b.HasOne("FatedToDie.Data.SkillEntity", "Skill")
+                        .WithMany()
+                        .HasForeignKey("SkillId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Skill");
                 });
 
             modelBuilder.Entity("FatedToDie.Data.StuntAccessEntity", b =>
@@ -772,6 +980,11 @@ namespace mfdWeb.Migrations
                     b.Navigation("CharacterJutsu");
 
                     b.Navigation("CharacterSkills");
+                });
+
+            modelBuilder.Entity("FatedToDie.Data.ItemEntity", b =>
+                {
+                    b.Navigation("Access");
                 });
 
             modelBuilder.Entity("FatedToDie.Data.JutsuEntity", b =>

@@ -126,6 +126,7 @@ public sealed class CharactersController : ControllerBase
         ApplyAspects(character, request.Aspects);
         var stuntError = await ApplyStunts(character, request.Stunts, cancellationToken);
         if (stuntError is not null) return stuntError;
+        if (await ApplyInventory(character, request.Inventory, cancellationToken) is { } itemError) return itemError;
 
         var entity = CharacterMapper.ToEntity(character);
         var skillRows = CharacterMapper.BuildSkillRows(character.Id, character.Skills, skillNameToId).ToList();
@@ -138,6 +139,7 @@ public sealed class CharactersController : ControllerBase
         {
             CharacterId = character.Id,
             PlayerId = request.OwnerId,
+            GrantedById = request.OwnerId,
             GrantedAt = now,
         });
 
@@ -196,9 +198,11 @@ public sealed class CharactersController : ControllerBase
         ApplySkillsAndDerivedFields(character, request.Skills, request.IsCivilian);
         character.TotalXp = await SkillXp(request.Skills, cancellationToken);
         ApplyCondition(character, request.PhysicalStressBoxes, request.MentalStressBoxes, request.CurrentChakra);
+        HealConsequences(character, request.HealedConsequences);
         ApplyAspects(character, request.Aspects);
         var stuntError = await ApplyStunts(character, request.Stunts, cancellationToken);
         if (stuntError is not null) return stuntError;
+        if (await ApplyInventory(character, request.Inventory, cancellationToken) is { } itemError) return itemError;
 
         // Replace skill rows: remove all existing, insert new set.
         _db.CharacterSkills.RemoveRange(entity.CharacterSkills);
@@ -219,7 +223,8 @@ public sealed class CharactersController : ControllerBase
 
     /// <summary>
     /// Resolves a set of skill names to their Skill table IDs in one
-    /// query. Returns only names that actually exist in the Skills table —
+    /// query. Returns only names of skills this player may use (those already
+    /// on a sheet they can open included) —
     /// the caller should check for any names missing from the result.
     /// </summary>
     private async Task<Dictionary<string, int>> ResolveSkillIds(
@@ -227,7 +232,7 @@ public sealed class CharactersController : ControllerBase
         CancellationToken cancellationToken)
     {
         var names = skillNames.ToList();
-        return await _db.Skills
+        return await Sharing.VisibleSkills(_db, SessionMiddleware.GetUser(HttpContext)!)
             .Where(s => names.Contains(s.Name))
             .ToDictionaryAsync(s => s.Name, s => s.Id, cancellationToken);
     }
@@ -311,6 +316,22 @@ public sealed class CharactersController : ControllerBase
     }
 
     /// <summary>
+    /// Takes healed Consequences off the sheet and frees their slots (rules:
+    /// Consequences and Injury). The request names the healed ones instead of
+    /// the ones to keep, so an editor opened before a fight was committed
+    /// can't remove injuries it never showed. Unknown ids are ignored.
+    /// </summary>
+    private static void HealConsequences(Character character, List<string>? healed)
+    {
+        if (healed is not { Count: > 0 }) return;
+        foreach (var slots in new[] { character.PhysicalConsequences, character.MentalConsequences })
+        {
+            slots.Active.RemoveAll(c => healed.Contains(c.Id));
+            slots.Recount();
+        }
+    }
+
+    /// <summary>
     /// Replaces the sheet's own aspects (high concept, trouble…) with the
     /// given names, in order. Blank and duplicate names are dropped. An
     /// aspect whose name is unchanged keeps its id, so anything referring
@@ -355,10 +376,14 @@ public sealed class CharactersController : ControllerBase
     {
         if (input is null) return null;
         var ids = input.Select(s => s.StuntId).Distinct().ToList();
-        var registry = await _db.Stunts.AsNoTracking()
-            .Where(s => ids.Contains(s.Id))
-            .ToDictionaryAsync(s => s.Id, ct);
         var previous = (character.Stunts ?? new()).GroupBy(s => s.StuntId).ToDictionary(g => g.Key, g => g.First());
+        var held = previous.Keys.ToList();
+        var user = SessionMiddleware.GetUser(HttpContext)!;
+        // A stunt that isn't shared with you can stay on a sheet but not be added to one
+        var registry = await _db.Stunts.AsNoTracking()
+            .Where(s => ids.Contains(s.Id) && (held.Contains(s.Id) || user.IsAdmin || s.IsCanonical
+                || s.CreatorId == user.Id || s.Access.Any(a => a.PlayerId == user.Id)))
+            .ToDictionaryAsync(s => s.Id, ct);
 
         var result = new List<CharacterStunt>();
         foreach (var item in input)
@@ -380,6 +405,38 @@ public sealed class CharactersController : ControllerBase
             }
         }
         character.Stunts = result.Count > 0 ? result : null; // null keeps old version hashes stable
+        return null;
+    }
+
+    /// <summary>
+    /// Replaces the sheet's inventory. Works like <see cref="ApplyStunts"/>:
+    /// names come from the registry, and an item that has since left the
+    /// registry keeps its stored entry. Each item is listed once.
+    /// Null leaves the inventory alone.
+    /// </summary>
+    private async Task<IActionResult?> ApplyInventory(Character character, List<CharacterItemInput>? input, CancellationToken ct)
+    {
+        if (input is null) return null;
+        if (input.Any(i => i.Quantity is < 1 or > ItemRules.MaxQuantity))
+            return BadRequest(new { message = $"Item quantities must be between 1 and {ItemRules.MaxQuantity}." });
+        if (input.GroupBy(i => i.ItemId).Any(g => g.Count() > 1))
+            return BadRequest(new { message = "Each item can be listed once; use its quantity." });
+
+        var ids = input.Select(i => i.ItemId).ToList();
+        var registry = await _db.Items.Where(i => ids.Contains(i.Id)).AsNoTracking()
+            .ToDictionaryAsync(i => i.Id, i => (i.Name, i.Category), ct);
+        var names = registry.ToDictionary(kv => kv.Key, kv => kv.Value.Name);
+        foreach (var kept in character.Inventory ?? new()) names.TryAdd(kept.ItemId, kept.Name);
+        if (input.FirstOrDefault(i => !names.ContainsKey(i.ItemId)) is { } unknown)
+            return BadRequest(new { message = $"No item found with id {unknown.ItemId}." });
+
+        // Only armour can be worn, and only while it is in the registry as armour
+        character.Inventory = input.Count == 0 ? null : input.Select(i => new CharacterItem
+        {
+            ItemId = i.ItemId, Name = names[i.ItemId], Quantity = i.Quantity,
+            Note = string.IsNullOrWhiteSpace(i.Note) ? null : i.Note.Trim(),
+            Worn = i.Worn && registry.TryGetValue(i.ItemId, out var reg) && reg.Category == ItemRules.Armor,
+        }).ToList();
         return null;
     }
 
@@ -433,10 +490,16 @@ public sealed record CreateCharacterRequest
 
     /// <summary>Stunts (and bloodlines) on the sheet, in order (null = unchanged).</summary>
     public List<CharacterStuntInput>? Stunts { get; init; }
+
+    /// <summary>Items carried, in order (null = unchanged).</summary>
+    public List<CharacterItemInput>? Inventory { get; init; }
 }
 
 public sealed record UpdateCharacterRequest
 {
+    /// <summary>Ids of Consequences that have healed; they come off the sheet.</summary>
+    public List<string>? HealedConsequences { get; init; }
+
     public required string Name { get; init; }
     public bool IsCivilian { get; init; }
     /// <summary>NPC flag (null = unchanged).</summary>
@@ -456,6 +519,9 @@ public sealed record UpdateCharacterRequest
 
     /// <summary>Stunts (and bloodlines) on the sheet, in order (null = unchanged).</summary>
     public List<CharacterStuntInput>? Stunts { get; init; }
+
+    /// <summary>Items carried, in order (null = unchanged).</summary>
+    public List<CharacterItemInput>? Inventory { get; init; }
 }
 
 /// <summary>A stunt the editor puts on a sheet; name / cost come from the registry.</summary>
@@ -464,4 +530,14 @@ public sealed record CharacterStuntInput
     public int StuntId { get; init; }
     /// <summary>Which choice the stunt was bought for, e.g. "Fire" or "Taijutsu primary".</summary>
     public string? Note { get; init; }
+}
+
+/// <summary>An item the editor puts in an inventory; its name comes from the registry.</summary>
+public sealed record CharacterItemInput
+{
+    public int ItemId { get; init; }
+    public int Quantity { get; init; } = 1;
+    public string? Note { get; init; }
+    /// <summary>Armour only: wear it (it then counts in combat).</summary>
+    public bool Worn { get; init; }
 }

@@ -24,6 +24,7 @@
 import { useMemo } from "react";
 import type { BuffDef } from "../../combat/lib/types";
 import { MAX_SKILL_LEVEL } from "../../jutsu/lib/jutsuCalc";
+import { aspectBonusForRank } from "../../skills/lib/skillData";
 import { clampAmount } from "../../../shared/amounts";
 import { useApi } from "../../../shared/useApi";
 
@@ -125,6 +126,8 @@ export interface Stunt {
   tags: string[];
   isCanonical: boolean;
   creatorId: string | null;
+  /** You may change it: your own, ownerless, or you are an admin. */
+  canEdit?: boolean;
   updatedAt: string;
 }
 
@@ -271,7 +274,6 @@ export function requirementsMet(statuses: RequirementStatus[]): boolean {
 // Passive bonuses (StuntBonusCalc in Models/Stunts.cs)
 // ---------------------------------------------------------------------------
 
-const abOf = (rank: number) => 1 + Math.floor(Math.max(0, rank) / 10);
 const sameSkill = (a?: string | null, b?: string | null) =>
   (a ?? "").trim().toLowerCase() === (b ?? "").trim().toLowerCase();
 
@@ -322,7 +324,7 @@ export function termValue(t: StuntBonusTerm, target: string | BonusSubject, rank
   const subj = asSubject(target, rankOf);
   const rk = (skill?: string | null) => (skill?.trim() ? rankOf(skill) : subj.rank);
   const src = rk(t.source);
-  const raw = t.basis === "flat" ? t.k : t.basis === "ab" ? t.k * abOf(src) : t.k * src;
+  const raw = t.basis === "flat" ? t.k : t.basis === "ab" ? t.k * aspectBonusForRank(src) : t.k * src;
   let v = Math.max(0, roundBy(raw, t.round ?? "down"));
   if (t.cap) {
     const capRank = t.cap.skill?.trim() ? rankOf(t.cap.skill) : src;

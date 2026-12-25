@@ -9,12 +9,14 @@
 // snapshots. The older version (lower #) is A; Δ = B − A.
 // ---------------------------------------------------------------------------
 
+import { errorText } from "../../../shared/api";
 import { useEffect, useMemo, useState } from "react";
 import {
   makeVersionApi,
   snapshotJutsuLevels,
   snapshotSkillRanks,
   type VersionDetail,
+  consequencesOf,
 } from "../lib/characterVersions";
 import { sheetXp, type SkillCostInfo } from "../lib/xpCost";
 import { signedDelta } from "../../../shared/bonus/format";
@@ -32,7 +34,7 @@ interface Props {
 }
 
 interface Row {
-  kind: "Skill" | "Jutsu" | "Stunt" | "Aspect" | "Sheet";
+  kind: "Skill" | "Jutsu" | "Stunt" | "Aspect" | "Item" | "Sheet";
   item: string;
   a: string;
   b: string;
@@ -53,7 +55,7 @@ export default function VersionCompare({ apiBaseUrl, characterId, versionIds, sk
         if (cancelled) return;
         setDetails(x.version.number <= y.version.number ? [x, y] : [y, x]);
       })
-      .catch((e) => !cancelled && setError(e instanceof Error ? e.message : "Couldn't load versions."));
+      .catch((e) => !cancelled && setError(errorText(e, "Couldn't load versions.")));
     return () => {
       cancelled = true;
     };
@@ -130,6 +132,13 @@ export default function VersionCompare({ apiBaseUrl, characterId, versionIds, sk
     for (const name of new Set([...aspA, ...aspB])) {
       rows.push({ kind: "Aspect", item: name, a: aspA.includes(name) ? "✓" : "—", b: aspB.includes(name) ? "✓" : "—", xpA: null, xpB: null });
     }
+    // Items carried: quantity on each side, and whether armour is worn
+    const carried = (i?: { quantity: number; worn?: boolean }) => (i ? `×${i.quantity}${i.worn ? ", worn" : ""}` : "—");
+    const [itemsA, itemsB] = [A.sheet.inventory ?? [], B.sheet.inventory ?? []];
+    for (const id of new Set([...itemsA, ...itemsB].map((x) => x.itemId))) {
+      const [ia, ib] = [itemsA.find((x) => x.itemId === id), itemsB.find((x) => x.itemId === id)];
+      rows.push({ kind: "Item", item: (ib ?? ia)!.name, a: carried(ia), b: carried(ib), xpA: null, xpB: null });
+    }
     const field = (item: string, va: unknown, vb: unknown) =>
       rows.push({ kind: "Sheet", item, a: String(va ?? "—"), b: String(vb ?? "—"), xpA: null, xpB: null });
     field("Name", A.sheet.name, B.sheet.name);
@@ -139,6 +148,8 @@ export default function VersionCompare({ apiBaseUrl, characterId, versionIds, sk
     const marks = (boxes?: boolean[]) => (boxes ?? []).map((x) => (x ? "■" : "□")).join("") || "—";
     field("Physical stress", marks(A.sheet.physicalStress?.boxes), marks(B.sheet.physicalStress?.boxes));
     field("Mental stress", marks(A.sheet.mentalStress?.boxes), marks(B.sheet.mentalStress?.boxes));
+    const injuries = (x: typeof A.sheet) => consequencesOf(x).map((c) => `${c.severity}: ${c.text ?? "?"}`).join(", ") || "—";
+    field("Consequences", injuries(A.sheet), injuries(B.sheet));
     const cp = (c: typeof A.sheet.chakra) => (c ? `${c.currentChakra}/${c.maxChakra}` : "—");
     field("Chakra", cp(A.sheet.chakra), cp(B.sheet.chakra));
 

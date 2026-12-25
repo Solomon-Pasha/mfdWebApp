@@ -7,8 +7,12 @@
 // ---------------------------------------------------------------------------
 
 import { ELEMENT_COLOURS, JUTSU_ELEMENTS, elementLabel } from "../../../shared/elements";
+import { useMemo, useState } from "react";
 import RegistryList, { RowTag, useRegistry, type RegistryGroup } from "../../../shared/registry/RegistryList";
+import { filterBySearch, tagFields } from "../../../shared/registry/search";
 import { parseTags } from "../../../shared/tags";
+import { canEdit } from "../../../shared/EditGuard";
+import { useAuth } from "../../auth/AuthContext";
 import { StuntBadge } from "../../stunts/components/StuntLinks";
 import { stuntsForJutsu, useStunts } from "../../stunts/lib/stunts";
 
@@ -19,6 +23,7 @@ interface JutsuEntry {
   type: string;
   isCanonical: boolean;
   isResearched: boolean;
+  creatorId?: string | null;
   description?: string;
   tagsJson?: string | null;
 }
@@ -29,21 +34,28 @@ interface JutsuListProps {
 }
 
 export default function JutsuList({ apiBaseUrl = "/api", refreshKey = 0 }: JutsuListProps) {
+  const { user } = useAuth();
   const { stunts } = useStunts(apiBaseUrl); // for the per-row stunt badges
   const reg = useRegistry<JutsuEntry>(`${apiBaseUrl}/jutsu`, refreshKey, "jutsu");
+  const [query, setQuery] = useState("");
+  const shown = useMemo(() => filterBySearch(reg.items, query, (j) => [
+    j.name, j.description, j.element, elementLabel(j.element), j.type, ...tagFields(parseTags(j.tagsJson)),
+  ]), [reg.items, query]);
 
   const known = new Set<string>(JUTSU_ELEMENTS);
   const groups: RegistryGroup<JutsuEntry>[] = [
     ...JUTSU_ELEMENTS.map((el) => ({
       key: el, label: elementLabel(el), colour: ELEMENT_COLOURS[el],
-      items: reg.items.filter((j) => j.element === el),
+      items: shown.filter((j) => j.element === el),
     })),
-    { key: "_other", label: "Other", colour: ELEMENT_COLOURS.None, items: reg.items.filter((j) => !known.has(j.element)) },
+    { key: "_other", label: "Other", colour: ELEMENT_COLOURS.None, items: shown.filter((j) => !known.has(j.element)) },
   ];
 
   return (
     <RegistryList
       eyebrow="Jutsu registry" title="All jutsu" newLabel="+ New jutsu" newTo="/jutsu/new" newTone="green"
+      search={{ value: query, onChange: setQuery, label: "Search jutsu", placeholder: "Search jutsu by name, element, type or tag…" }}
+      registrySize={reg.items.length}
       loadingText="Loading jutsu registry…" emptyText="No jutsu in the registry yet."
       loading={reg.loading} error={reg.error} notice={reg.notice}
       groups={groups}
@@ -57,7 +69,7 @@ export default function JutsuList({ apiBaseUrl = "/api", refreshKey = 0 }: Jutsu
         </>
       )}
       renderMeta={(j) => j.type}
-      canDelete={(j) => !j.isCanonical}
+      canDelete={(j) => !j.isCanonical && canEdit(user, j.creatorId)}
       deleting={reg.deleting}
       onDelete={reg.remove}
     />

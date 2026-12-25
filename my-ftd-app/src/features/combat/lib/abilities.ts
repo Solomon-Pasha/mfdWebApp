@@ -20,10 +20,11 @@
 
 import { signed } from "../../../shared/bonus/format";
 import type {
-  AbilityJutsu, AbilityProfile, AbilitySkill, ActiveBuff, AttackKind, CombatEffectsSpec, CombatEntity, CombatSession, CombatZone, EffectFormula, EntityAbilities,
-  MovementDef, RollMod,
+  AbilityJutsu, AbilityProfile, AbilitySkill, ActiveArmor, ActiveBuff, AttackKind, CombatEffectsSpec, CombatEntity, CombatSession, CombatZone, EffectFormula, EntityAbilities,
+  MovementDef, RollMod, WeaponOption,
 } from "./types";
 import { jutsuMoveCost } from "../board/movement";
+import { chooseBuffs } from "./buffStacking";
 import { clampAmount, clampDurability } from "../../../shared/amounts";
 import { aspectBonusForRank } from "../../skills/lib/skillData";
 
@@ -57,7 +58,7 @@ function groupsFor(tags: string[], profile: AbilityProfile, jutsu?: AbilityJutsu
   if (tags.includes("role:Movement") || jutsu?.type === "Sprint" || moves) out.add("sprint");
   // Cast effects (not push-on-hit / persistent attacks); a pure movement
   // jutsu sits under Movement only
-  if (tags.includes("role:Buff") || jutsu?.hasSkillBonus || jutsu?.type === "Buff" || (!!fx?.cast && !moves)) out.add("buff");
+  if (tags.includes("role:Buff") || jutsu?.hasSkillBonus || jutsu?.type === "Buff" || (!!fx?.cast && !moves) || fx?.rejuvenate) out.add("buff");
   if (profile.defendsAgainst.some(isCombatKind) || tags.includes("role:Defensive")) out.add("defence");
   return [...out];
 }
@@ -135,6 +136,18 @@ export function durabilityAt(p: AbilityProfile, effect: number): number {
 export function weaponAt(p: AbilityProfile, effect: number): number {
   const w = p.weaponByEffect;
   return w && w.length ? w[effectIndex(p, effect, w.length)] : p.weapon;
+}
+
+/** The weapon used unless another is picked: the best that reaches the
+ *  target. Mirrors CombatController.ChooseWeapon. */
+export function defaultWeapon(p: AbilityProfile, distance: number): WeaponOption | null {
+  const all = p.weapons ?? [];
+  return all.find(w => inRange(w.range, distance, false)) ?? all[0] ?? null;
+}
+
+/** A weapon skill used with one carried weapon. Mirrors AbilityProfile.With. */
+export function withWeapon(p: AbilityProfile, w: WeaponOption | null): AbilityProfile {
+  return w ? { ...p, weapon: w.rating, range: w.range } : p;
 }
 
 /** Short label: "self", "melee", "zone", "≤2", "any". */
@@ -257,16 +270,37 @@ export function describeBonus(b: {
     + (b.alt ? ` · ${sign}${describeFormula(b.alt)} ${b.altLabel ?? ""}` : "");
 }
 
-/** Net buff on a roll of `p`: the strongest buff plus every debuff.
- *  Mirrors CombatEntity.BuffTotal. */
+/** Net buff on a roll of `p`: the buffs the roller's combination stunts allow
+ *  (chooseBuffs) plus every debuff. Mirrors CombatEntity.BuffTerms. */
 export function buffTotal(entity: CombatEntity, p: AbilityProfile): { total: number; parts: string[] } {
-  const applying = entity.buffs.filter(b => buffApplies(b, p)).map(b => ({ b, v: buffValue(b, entity) }));
-  const best = applying.filter(x => x.v > 0).sort((a, b) => b.v - a.v)[0];
+  const applying = entity.buffs.filter(b => buffApplies(b, p)).map(b => ({ buff: b, value: buffValue(b, entity) }));
   const parts: string[] = [];
   let total = 0;
-  if (best) { total += best.v; parts.push(describeBuff(best.b, entity)); }
-  for (const x of applying.filter(x => x.v < 0)) { total += x.v; parts.push(describeBuff(x.b, entity)); }
+  for (const x of chooseBuffs(applying, entity.ownedCombinations ?? [])) {
+    total += x.value;
+    parts.push(describeBuff(x.buff, entity));
+  }
+  for (const x of applying.filter(x => x.value < 0)) { total += x.value; parts.push(describeBuff(x.buff, entity)); }
   return { total, parts };
+}
+
+/** The gross physical skills that worn armour slows (rules: Armor). Mirrors ItemRules.MobilitySkills. */
+export const MOBILITY_SKILLS = ["Athletics", "Taijutsu", "Melee Weapons", "Ranged Weapons"];
+/** Mirrors ItemRules.MobilityPenaltyPerPoint. */
+export const MOBILITY_PER_POINT = 3;
+
+/** Mirrors CombatEntity.ArmourPenalty: −3 per point of the highest worn rating,
+ *  on the four physical skills only. Kept apart from buffTotal (Buff Stacking). */
+export function armourPenalty(
+  entity: CombatEntity, p: Pick<AbilityProfile, "kind" | "name"> & { levelSkill?: string | null },
+): { value: number; part: string } | null {
+  const skill = p.kind === "skill" ? p.name : p.levelSkill ?? null;
+  if (!skill || !MOBILITY_SKILLS.includes(skill)) return null;
+  const worn = (entity.armors ?? []).filter(a => a.itemId != null && a.rating > 0)
+    .reduce<ActiveArmor | null>((best, a) => (best === null || a.rating > best.rating ? a : best), null);
+  if (!worn) return null;
+  const value = -MOBILITY_PER_POINT * worn.rating;
+  return { value, part: `${worn.sourceName} (armour ${worn.rating}) ${signed(value)}` };
 }
 
 /** Mirrors EffectFormula.Eval ("armor" is filled in from the armor at cast). */
@@ -315,6 +349,8 @@ export function effectsSummary(fx: CombatEffectsSpec): string {
   }
   if (fx.construct) bits.push(fx.construct.kind === "persistent" ? "stays up (free reuse)"
     : `barrier${fx.construct.trapsTarget ? ", traps" : ""}`);
+  if (fx.rejuvenate) bits.push("clears an ally's physical stress");
+  if (fx.bendSpace) bits.push(`${fx.bendSpace.uses} border changes`);
   return bits.join(" · ");
 }
 
@@ -322,7 +358,8 @@ export function effectsSummary(fx: CombatEffectsSpec): string {
  *  CombatController.CheckJutsuMove (without the full-zone / trap checks). */
 export function moveReach(zones: CombatZone[], from: CombatZone, p: AbilityProfile, mv: MovementDef, effect: number): CombatZone[] {
   const n = Math.max(0, evalFormula(mv.zones, effect, p.rank));
-  const ignore = mv.ignoreBorder ? Math.max(0, evalFormula(mv.ignoreBorder, effect, p.rank)) : 0;
+  // A Border check (Substitution) is rolled on the server instead of paid for here
+  const ignore = mv.borderCheck ? 1000 : mv.ignoreBorder ? Math.max(0, evalFormula(mv.ignoreBorder, effect, p.rank)) : 0;
   return zones.filter(z => {
     if (z.id === from.id) return false;
     const c = jutsuMoveCost(zones, from, z, n, ignore, mv.straight);
@@ -370,15 +407,26 @@ export function canDefend(defence: AbilityProfile, attack: AbilityProfile, sameZ
   return { ok: false, meleeExchange: false };
 }
 
+/** Mirrors the handseal check (CombatController.Turns.cs CheckHandseals): a unit
+ *  holding a melee weapon can't use a jutsu that needs handseals. Null when it can. */
+export function handsealBlock(
+  user: { held?: { name: string } | null }, p: Pick<AbilityProfile, "needsHandseals">,
+): string | null {
+  if (!p.needsHandseals || !user.held) return null;
+  return `holding ${user.held.name}: drop it to use this`;
+}
+
 /** The target's abilities that may be rolled against this attack, best first. */
 export function defenceOptions(
-  target: EntityAbilities, attack: AbilityProfile, sameZone: boolean,
+  target: EntityAbilities, attack: AbilityProfile, sameZone: boolean, defender?: { held?: { name: string } | null },
 ): DefenceOption[] {
   const all: AbilityItem[] = [
     ...target.skills.map(s => ({ kind: "skill" as const, skill: s, profile: s.profile })),
     ...target.jutsu.map(j => ({ kind: "jutsu" as const, jutsu: j, profile: j.profile })),
   ];
-  return all
+  // A defence jutsu needing handseals isn't offered while the defender holds a weapon
+  const offered = defender ? all.filter(i => !handsealBlock(defender, i.profile)) : all;
+  return offered
     .map(item => ({ item, check: canDefend(item.profile, attack, sameZone) }))
     .filter(x => x.check.ok)
     .map(x => ({ item: x.item, meleeExchange: x.check.meleeExchange }))
@@ -406,6 +454,8 @@ export interface ActiveJutsu {
   jutsuId: number;
   name: string;
   parts: string[];
+  /** A persistent jutsu that is up: attacking with it again casts nothing. */
+  up?: boolean;
 }
 
 /**
@@ -428,7 +478,11 @@ export function activeJutsuOf(session: CombatSession, casterId: string): ActiveJ
   for (const fx of session.zoneEffects ?? [])
     if (fx.casterId === casterId) add(fx.jutsuId, fx.name, `zone: ${fx.zoneLabel}`);
   for (const c of session.constructs ?? [])
-    if (c.casterId === casterId) add(c.jutsuId, c.name, c.kind === "persistent" ? "up" : "barrier");
+    if (c.casterId === casterId) {
+      add(c.jutsuId, c.name, c.kind === "persistent" ? "up" : "barrier");
+      const j = c.jutsuId != null ? byId.get(c.jutsuId) : undefined;
+      if (j && c.kind === "persistent") j.up = true;
+    }
   for (const z of session.zones)
     for (const a of z.zoneAspects)
       if (a.sourceCasterId === casterId) add(a.sourceJutsuId, a.text, `“${a.text}” on ${z.label}`, true);

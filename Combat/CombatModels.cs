@@ -115,6 +115,16 @@ public sealed record CombatAspect
     /// the current round (e.g. "Flat-Footed").</summary>
     public bool IsFragile { get; set; }
 
+    /// <summary>The aspect's free tags are one pool shared by all holders:
+    /// the first tag spent by anyone removes the aspect (Flat-Footed).</summary>
+    public bool SingleUseTag { get; set; }
+
+    /// <summary>Set on the aspect a successful ambush places (Flat-Footed).
+    /// It goes when the unit it sits on gets its own turn (rules: Ambushes),
+    /// whatever it is called, so a renamed one still clears. Separate from
+    /// IsFragile, which still clears at end of round.</summary>
+    public bool ClearsOnOwnTurn { get; set; }
+
     /// <summary>CharacterId of the entity that created this aspect via a
     /// Maneuver, or null if placed at scene setup by the GM.</summary>
     public string? CreatedByCharacterId { get; set; }
@@ -231,6 +241,16 @@ public sealed class Consequence
     /// </summary>
     public Dictionary<string, int> Tags { get; set; } = new();
 
+    /// <summary>Already on the character's sheet when it joined the fight, so
+    /// committing doesn't add it again (nor bring it back if it was healed
+    /// on the sheet meanwhile).</summary>
+    public bool FromSheet { get; init; }
+
+    /// <summary>Added when the fight ended, not taken in it (Rapid
+    /// Rejuvenation's Borrowed Energy). Kept out of Fate Points: it came
+    /// after the conflict.</summary>
+    public bool AfterFight { get; init; }
+
     /// <summary>Round on which this consequence clears (null = not yet
     /// assigned a recovery timeline).</summary>
     public int? ClearsOnRound { get; set; }
@@ -245,6 +265,10 @@ public sealed class Consequence
 /// record with in-combat transient state. Multiple entities from different
 /// characters can exist in the same session (e.g. summons, clones).
 /// </summary>
+/// <summary>What a unit holds in its hand: the melee weapon it last attacked with
+/// (rules: Weapons and Ninja Hands). Nothing is held when a fight starts.</summary>
+public sealed record HeldWeapon(int ItemId, string Name);
+
 /// <summary>
 /// A bonus or penalty from a jutsu sitting on a unit (rules: Ninjutsu →
 /// Skill Bonus / Skill Penalty; Buff Stacking). It adds to the roll's total,
@@ -257,6 +281,9 @@ public sealed class ActiveBuff
     public required string Id { get; init; }
     public required string SourceName { get; init; }   // the jutsu that made it
     public int? JutsuId { get; init; }
+    /// <summary>Elements of the source jutsu (Buff Stacking: combination
+    /// stunts and the one-element-per-roll limit).</summary>
+    public List<string> SourceElements { get; init; } = new();
     public required string CasterId { get; init; }
     public List<string> Skills { get; init; } = new();
     public string? Element { get; init; }
@@ -275,6 +302,9 @@ public sealed class ActiveBuff
     public double ArmorK { get; init; } = 1;
     public int Effect { get; init; }
     public int CastOnRound { get; init; }
+    /// <summary>Ends when its caster's next turn starts (Substitution's off
+    /// balance). Cleared in BeginTurnOf, not with the unit's own aspects.</summary>
+    public bool UntilCasterTurn { get; init; }
     /// <summary>Last round it applies; null = the rest of the fight.</summary>
     public int? ExpiresAfterRound { get; init; }
     /// <summary>Put on the jutsu's own user by a Skill Bonus / Penalty row
@@ -334,9 +364,15 @@ public sealed class ActiveArmor
     /// <summary>Physical stress the caster takes if it is broken (Breaks
     /// Painfully; 0 = none).</summary>
     public int BreakStress { get; init; }
+    /// <summary>The worn armour item this came from (null for jutsu armour).
+    /// Only worn items cost mobility (<see cref="CombatEntity.ArmourPenalty"/>).</summary>
+    public int? ItemId { get; init; }
+    /// <summary>Stops physical attacks. False only for energy-only armour
+    /// (rules: Armor(Energy) stops energy, not physical force).</summary>
+    public bool StopsPhysical { get; init; } = true;
 
     public string Describe() =>
-        $"{SourceName}: Armor {Rating}{(Ablative ? " (ablative)" : "")}{(Energy ? " vs energy too" : "")}";
+        $"{SourceName}: Armor {Rating}{(Ablative ? " (ablative)" : "")}{(Energy ? (StopsPhysical ? " vs energy too" : " vs energy only") : "")}";
 }
 
 /// <summary>A bonus to initiative from a jutsu cast before combat starts
@@ -363,6 +399,23 @@ public sealed class CombatEntity
     /// <summary>Whether this entity has taken their action this round.</summary>
     public bool HasActedThisRound { get; set; }
 
+    /// <summary>Someone's Rapid Rejuvenation lowered this unit's stress in
+    /// the fight (Borrowed Energy follows when the fight ends).</summary>
+    public bool ReceivedRejuvenation { get; set; }
+
+    // ---- Kamui (known-stunts.md → Kamui; Controllers/CombatController.Kamui.cs) ----
+
+    /// <summary>Uses left while Kamui (Bend Space) is open; 0 = closed. It
+    /// closes at the start of this unit's next turn.</summary>
+    public int KamuiUses { get; set; }
+    /// <summary>Backlash stress that fit on the physical track. Rapid
+    /// Rejuvenation never lowers the track below this (medical ninjutsu
+    /// can't clear it).</summary>
+    public int KamuiBacklash { get; set; }
+    /// <summary>Backlash points that didn't fit: ignored (no Consequence),
+    /// the GM applies a permanent −1 after recovery.</summary>
+    public int KamuiIgnored { get; set; }
+
     // ---- Resources --------------------------------------------------------
 
     public required StressTrack PhysicalStress { get; set; }
@@ -377,9 +430,22 @@ public sealed class CombatEntity
     // ---- Consequences -----------------------------------------------------
 
     /// <summary>Consequences are aspects — opponents get a free tag on each
-    /// when inflicted. Mild/Moderate/Severe slots are exclusive per
-    /// character (you can only have one of each).</summary>
+    /// when inflicted. Moderate and Severe are one each per track; Mild
+    /// slots are counted per track (see <see cref="PhysicalMildSlots"/>).</summary>
     public List<Consequence> Consequences { get; set; } = new();
+
+    /// <summary>Mild Consequence slots on the Physical track, in total: the
+    /// base one plus the extra from Physique 60+ (rules: Stress Tracks table,
+    /// <c>Consequences.ExtraMildSlots</c>). Set at placement; 1 for units
+    /// without a sheet.</summary>
+    public int PhysicalMildSlots { get; set; } = 1;
+
+    /// <summary>As <see cref="PhysicalMildSlots"/>, for the Mental track
+    /// (Resolve).</summary>
+    public int MentalMildSlots { get; set; } = 1;
+
+    public int MildSlotsOn(StressTrackKind track) =>
+        track == StressTrackKind.Mental ? MentalMildSlots : PhysicalMildSlots;
 
     // ---- Aspects ----------------------------------------------------------
 
@@ -401,6 +467,9 @@ public sealed class CombatEntity
 
     public bool IsTakenOut { get; set; }
 
+    /// <summary>The melee weapon in hand, if any (see <see cref="HeldWeapon"/>).</summary>
+    public HeldWeapon? Held { get; set; }
+
     /// <summary>Stress waiting on Consequences (see absorb endpoint).</summary>
     public List<PendingStress> PendingStress { get; set; } = new();
 
@@ -413,25 +482,23 @@ public sealed class CombatEntity
     /// <summary>Initiative bonuses from jutsu cast before combat started.</summary>
     public List<InitiativeBonus> InitiativeBonuses { get; set; } = new();
 
-    /// <summary>
-    /// Net buff on a roll of <paramref name="ability"/> and what made it.
-    /// Rules (Buff Stacking): only one buff helps a roll — the strongest,
-    /// as combination stunts aren't built — while every debuff applies.
-    /// </summary>
-    public (int Total, List<string> Parts) BuffTotal(AbilityProfile ability)
-    {
-        var terms = BuffTerms(ability);
-        return (Amounts.Sum(terms.Select(t => t.Value)), terms.Select(t => $"{t.Label} {t.Value:+0;-0}").ToList());
-    }
+    /// <summary>The combination stunts this unit's character owns (stunts on
+    /// its sheet with parts), refreshed by LoadAbilities. Used by
+    /// <see cref="BuffStacking"/> at roll time.</summary>
+    public List<List<ComboPart>> OwnedCombinations { get; set; } = new();
 
-    /// <summary>The buffs and debuffs on a roll (same stacking as
-    /// <see cref="BuffTotal"/>) as itemised log terms, labelled by source.</summary>
+    /// <summary>
+    /// The buffs and debuffs on a roll of <paramref name="ability"/>, as
+    /// itemised log terms labelled by source.
+    /// Rules (Buff Stacking): the strongest set of positive buffs the owned
+    /// combination stunts allow (BuffStacking.Choose), while every debuff applies.
+    /// </summary>
     public List<RollTerm> BuffTerms(AbilityProfile ability)
     {
         var applying = Buffs.Where(b => b.Applies(ability)).Select(b => (b, v: b.Current(this))).ToList();
         var terms = new List<RollTerm>();
-        var best = applying.Where(x => x.v > 0).OrderByDescending(x => x.v).FirstOrDefault();
-        if (best.b is not null) terms.Add(new RollTerm(BuffLabel(best.b), best.v, best.b.CurrentAbK));
+        foreach (var (b, v) in BuffStacking.Choose(applying, OwnedCombinations))
+            terms.Add(new RollTerm(BuffLabel(b), v, b.CurrentAbK));
         foreach (var (b, v) in applying.Where(x => x.v < 0)) terms.Add(new RollTerm(BuffLabel(b), v, b.CurrentAbK));
         return terms;
     }
@@ -446,10 +513,27 @@ public sealed class CombatEntity
     /// </summary>
     public (ActiveArmor? Armor, int Rating) ArmorAgainst(bool energy, bool piercing)
     {
-        var a = Armors.Where(x => x.Rating > 0 && (!energy || x.Energy))
+        var a = Armors.Where(x => x.Rating > 0 && (energy ? x.Energy : x.StopsPhysical))
                       .OrderByDescending(x => x.Rating).FirstOrDefault();
         if (a is null) return (null, 0);
         return (a, piercing ? a.Rating / 2 : a.Rating);
+    }
+
+    /// <summary>
+    /// Mobility cost of worn armour (rules: Armor — each point is −3 on the
+    /// gross physical skills). The highest current rating among worn items
+    /// counts, never the sum; jutsu armour costs nothing. Null when the roll
+    /// isn't one of those skills (a stunt-action jutsu counts by its level
+    /// skill). Kept apart from buffs, so Buff Stacking doesn't see it.
+    /// </summary>
+    public RollTerm? ArmourPenalty(AbilityProfile ability)
+    {
+        var skill = ability.Kind == "skill" ? ability.Name : ability.LevelSkill;
+        if (skill is null || !FatedToDie.Models.ItemRules.MobilitySkills.Contains(skill)) return null;
+        var worn = Armors.Where(a => a.ItemId is not null && a.Rating > 0)
+            .OrderByDescending(a => a.Rating).FirstOrDefault();
+        if (worn is null) return null;
+        return new RollTerm($"{worn.SourceName} (armour {worn.Rating})", -FatedToDie.Models.ItemRules.MobilityPenaltyPerPoint * worn.Rating);
     }
 
     public int InitiativeBonusTotal => InitiativeBonuses.Count == 0 ? 0 : InitiativeBonuses.Max(b => b.Bonus);
@@ -674,6 +758,16 @@ public sealed class CombatZone
     /// <summary>…and then this much higher (Flame Wall).</summary>
     public int BorderAdd { get; set; }
 
+    // ---- Kamui border changes (known-stunts.md → Kamui) -------------------
+    // Signed adjustment per shared edge, stored on both zones and kept in
+    // step by CombatSession.RefreshKamui. Applied after zone effects and
+    // clamped at −1: effective = max(−1, base + adjustment). −1 means the two
+    // zones are one zone (EdgeCost 0). Walls (BorderX = −1) are never adjusted.
+    public int AdjustNorth { get; set; }
+    public int AdjustSouth { get; set; }
+    public int AdjustEast  { get; set; }
+    public int AdjustWest  { get; set; }
+
     // ---- Contents ---------------------------------------------------------
 
     /// <summary>EntityIds of characters currently in this zone.</summary>
@@ -685,6 +779,17 @@ public sealed class CombatZone
 }
 
 public sealed record ZonePosition(int X, int Y);
+
+/// <summary>One Kamui "Bend Space" use: +1 (stretch) or −1 (compress) on the
+/// edge between two adjacent zones, made by <see cref="CasterId"/>.</summary>
+public sealed record KamuiEdge
+{
+    public required string Id { get; init; }
+    public required string CasterId { get; init; }
+    public required string ZoneAId { get; init; }
+    public required string ZoneBId { get; init; }
+    public required int Delta { get; init; }
+}
 
 // ---------------------------------------------------------------------------
 // Initiative Order
@@ -755,6 +860,15 @@ public sealed class CombatSession
     /// turn it currently is. -1 during setup / between rounds.</summary>
     public int CurrentInitiativeIndex { get; set; } = -1;
 
+    /// <summary>The ambusher who opens the fight after a successful ambush
+    /// (rules: Ambushes). Stays first in InitiativeOrder, and later joiners
+    /// never go ahead of it. Null when there was no ambush.</summary>
+    public string? AmbushLeadId { get; set; }
+
+    /// <summary>The ambush contest of the last start, for the dialog to show.
+    /// Null when the fight started normally.</summary>
+    public AmbushOutcome? Ambush { get; set; }
+
     public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
 
     /// <summary>
@@ -783,6 +897,9 @@ public sealed class CombatSession
     // ---- Zones -------------------------------------------------------------
 
     public List<CombatZone> Zones { get; set; } = new();
+
+    /// <summary>Kamui border changes in force (known-stunts.md → Kamui).</summary>
+    public List<KamuiEdge> KamuiEdges { get; set; } = new();
 
     // ---- Entities ----------------------------------------------------------
 
@@ -828,6 +945,7 @@ public sealed class CombatSession
                             Id = Guid.NewGuid().ToString("N"),
                             SourceName = fx.Name,
                             JutsuId = fx.JutsuId,
+                            SourceElements = fx.SourceElements.ToList(),
                             CasterId = fx.CasterId,
                             Skills = b.Skills.ToList(),
                             Element = b.Element,
@@ -841,6 +959,8 @@ public sealed class CombatSession
                 }
             }
         }
+        // A raised border may have split zones Kamui had merged
+        if (KamuiEdges.Count > 0) DropStaleMelee();
     }
 
     /// <summary>The barrier a unit is behind against this attacker, if any:
@@ -871,7 +991,8 @@ public sealed class CombatSession
     /// <summary>
     /// Advances CurrentInitiativeIndex past anyone who has been Taken Out
     /// (or removed), marking them as having acted. Stops at the first entity
-    /// still able to act, or at the end of the order.
+    /// still able to act, or at the end of the order. A skipped unit's
+    /// initiative still comes up, so its ClearsOnOwnTurn aspects go too.
     /// </summary>
     public void SkipUnableToAct()
     {
@@ -880,8 +1001,34 @@ public sealed class CombatSession
         {
             var eid = InitiativeOrder[CurrentInitiativeIndex].EntityId;
             if (Entities.TryGetValue(eid, out var e) && !e.IsTakenOut) return;
-            if (e is not null) e.HasActedThisRound = true;
+            if (e is not null)
+            {
+                e.HasActedThisRound = true;
+                ClearOwnTurnAspects(e);
+            }
             CurrentInitiativeIndex++;
+        }
+    }
+
+    /// <summary>
+    /// Call after anything that may have moved the turn pointer (start,
+    /// next turn, round wrap, removing the current unit). Skips units that
+    /// can't act, then clears ClearsOnOwnTurn aspects from the unit now on
+    /// its turn. Safe to call repeatedly.
+    /// </summary>
+    public void SettleTurnPointer()
+    {
+        SkipUnableToAct();
+        if (CurrentEntityId is { } id && Entities.TryGetValue(id, out var current))
+            ClearOwnTurnAspects(current);
+    }
+
+    private void ClearOwnTurnAspects(CombatEntity entity)
+    {
+        foreach (var aspect in entity.TemporaryAspects.Where(a => a.ClearsOnOwnTurn).ToList())
+        {
+            entity.TemporaryAspects.Remove(aspect);
+            AddLog($"{aspect.Text} fades from {entity.Name}.");
         }
     }
 
@@ -906,6 +1053,10 @@ public sealed class CombatSession
             x.Score < entry.Score ||
             (x.Score == entry.Score && x.AthleticsTiebreak < entry.AthleticsTiebreak));
         if (index < 0) index = InitiativeOrder.Count;
+        // An ambusher who opened the fight stays first; a joiner who would
+        // rank above it lands straight after it (rules: Ambushes).
+        if (AmbushLeadId is { } lead && InitiativeOrder.Count > 0 && InitiativeOrder[0].EntityId == lead)
+            index = Math.Max(index, 1);
 
         InitiativeOrder.Insert(index, entry);
 
@@ -924,11 +1075,13 @@ public sealed class CombatSession
     {
         var index = InitiativeOrder.FindIndex(x => x.EntityId == entityId);
         if (index < 0) return;
+        bool wasActing = index == CurrentInitiativeIndex;
         InitiativeOrder.RemoveAt(index);
         if (index < CurrentInitiativeIndex) CurrentInitiativeIndex--;
         // If the removed entity was acting, the next one in line is now at
-        // the same index; skip anyone who can't act.
-        SkipUnableToAct();
+        // the same index; skip anyone who can't act, and settle the new actor.
+        SettleTurnPointer();
+        if (wasActing) BeginTurnOf();
     }
 
     /// <summary>Rolls and outcomes, oldest first (for export later).</summary>
@@ -949,29 +1102,46 @@ public sealed class CombatSession
     private static readonly (int dx, int dy)[] Steps = { (0, -1), (1, 0), (0, 1), (-1, 0) };
 
     /// <summary>
-    /// Shifts needed to step from <paramref name="from"/> into the adjacent
-    /// zone <paramref name="to"/>: 1 + Border. Each zone stores its own
-    /// side of the shared edge; if the two sides disagree the higher one
-    /// wins. Returns null when either side is -1 (impassable).
+    /// The parts of one edge's border. Adjacent is false across a gap or off
+    /// the map. Wall is a base −1 side (never changed by Kamui). Raw is the
+    /// border after zone effects, before the Kamui adjustment Adj.
     /// </summary>
-    public static int? EdgeCost(CombatZone from, CombatZone to)
+    public static (bool Adjacent, bool Wall, int Raw, int Adj) EdgeState(CombatZone from, CombatZone to)
     {
         int dx = to.Position.X - from.Position.X;
         int dy = to.Position.Y - from.Position.Y;
-        (int a, int b) = (dx, dy) switch
+        (int a, int b, int adj, bool adjacent) = (dx, dy) switch
         {
-            (0, -1) => (from.BorderNorth, to.BorderSouth),
-            (1, 0)  => (from.BorderEast,  to.BorderWest),
-            (0, 1)  => (from.BorderSouth, to.BorderNorth),
-            (-1, 0) => (from.BorderWest,  to.BorderEast),
-            _       => (-1, -1), // not adjacent
+            (0, -1) => (from.BorderNorth, to.BorderSouth, from.AdjustNorth, true),
+            (1, 0)  => (from.BorderEast,  to.BorderWest,  from.AdjustEast, true),
+            (0, 1)  => (from.BorderSouth, to.BorderNorth, from.AdjustSouth, true),
+            (-1, 0) => (from.BorderWest,  to.BorderEast,  from.AdjustWest, true),
+            _       => (0, 0, 0, false),
         };
-        if (a < 0 || b < 0) return null;
+        if (!adjacent) return (false, false, 0, 0);
+        if (a < 0 || b < 0) return (true, true, -1, 0);
         // Zone effects raise borders into / out of their zones
-        int border = Math.Max(Math.Max(a, b), Math.Max(from.BorderAtLeast, to.BorderAtLeast))
-                     + Math.Max(from.BorderAdd, to.BorderAdd);
-        return 1 + border;
+        int raw = Math.Max(Math.Max(a, b), Math.Max(from.BorderAtLeast, to.BorderAtLeast))
+                  + Math.Max(from.BorderAdd, to.BorderAdd);
+        return (true, false, raw, adj);
     }
+
+    /// <summary>
+    /// Cost to cross from one zone to the next: 1 + effective border, or null
+    /// for a wall / not adjacent. Effective border = max(−1, raw + Kamui adj);
+    /// −1 means the two zones are one merged zone, so the cost is 0.
+    /// </summary>
+    public static int? EdgeCost(CombatZone from, CombatZone to)
+    {
+        var st = EdgeState(from, to);
+        if (!st.Adjacent || st.Wall) return null;
+        return 1 + Math.Max(-1, st.Raw + st.Adj);
+    }
+
+    /// <summary>The effective border of an edge (for display and Kamui limits):
+    /// null for a wall or no edge, −1 merged, otherwise the border.</summary>
+    public static int? EdgeBorder(CombatZone from, CombatZone to)
+        => EdgeCost(from, to) is int c ? c - 1 : null;
 
     /// <summary>
     /// Cheapest cost of a movement jutsu's route (H1). Ruling: like a Sprint,
@@ -994,12 +1164,34 @@ public sealed class CombatSession
             {
                 if (!byPos.TryGetValue((cur.Position.X + dx, cur.Position.Y + dy), out var next)) return null;
                 if (EdgeCost(cur, next) is not int c) return null;
-                steps++; borders += c - 1; cur = next;
+                // A merged edge (cost 0) is no zone step and no border points
+                if (c > 0) steps++;
+                borders += Math.Max(0, c - 1); cur = next;
             }
             return steps + Math.Max(0, borders - ignore);
         }
-        // Fewest border points to reach each zone in exactly k steps
+        // Fewest border points to reach each zone in exactly k zone steps.
+        // Merged zones (Kamui) are one zone: crossing a merged edge is free,
+        // so each level is closed over them before the next step.
+        void CloseOverMerges(Dictionary<string, int> level)
+        {
+            var queue = new Queue<string>(level.Keys);
+            while (queue.Count > 0)
+            {
+                var z = Zones.First(q => q.Id == queue.Peek());
+                queue.Dequeue();
+                foreach (var (sx, sy) in Steps)
+                {
+                    if (!byPos.TryGetValue((z.Position.X + sx, z.Position.Y + sy), out var n)) continue;
+                    if (EdgeCost(z, n) != 0) continue;
+                    int b = level[z.Id];
+                    if (!level.TryGetValue(n.Id, out var old) || b < old) { level[n.Id] = b; queue.Enqueue(n.Id); }
+                }
+            }
+        }
         var best = new Dictionary<string, int> { [from.Id] = 0 };
+        CloseOverMerges(best);
+        if (best.ContainsKey(to.Id)) return 0; // into a zone merged with the start: no step, no border
         int? answer = null;
         for (int k = 1; k <= Math.Max(1, maxSteps); k++)
         {
@@ -1010,11 +1202,12 @@ public sealed class CombatSession
                 foreach (var (sx, sy) in Steps)
                 {
                     if (!byPos.TryGetValue((z.Position.X + sx, z.Position.Y + sy), out var n)) continue;
-                    if (EdgeCost(z, n) is not int c) continue;
+                    if (EdgeCost(z, n) is not int c || c == 0) continue;
                     int nb = b + c - 1;
                     if (!next.TryGetValue(n.Id, out var old) || nb < old) next[n.Id] = nb;
                 }
             }
+            CloseOverMerges(next);
             best = next;
             if (best.TryGetValue(to.Id, out var bb))
             {
@@ -1108,6 +1301,108 @@ public sealed class CombatSession
             z.Position.X == zone.Position.X + dx && z.Position.Y == zone.Position.Y + dy);
     }
 
+    /// <summary>Zones that a merged edge (cost 0, Kamui) joins to <paramref name="zone"/>.</summary>
+    public IEnumerable<CombatZone> MergedNeighbours(CombatZone zone)
+    {
+        foreach (var (dx, dy) in Steps)
+        {
+            var n = Zones.FirstOrDefault(q => q.Position.X == zone.Position.X + dx && q.Position.Y == zone.Position.Y + dy);
+            if (n is not null && EdgeCost(zone, n) == 0) yield return n;
+        }
+    }
+
+    /// <summary>True when any two adjacent zones are merged (Kamui).</summary>
+    public bool HasMerges => Zones.Any(z => MergedNeighbours(z).Any());
+
+    /// <summary>The merged group <paramref name="zone"/> belongs to (itself
+    /// when nothing is merged to it), breadth first.</summary>
+    public List<CombatZone> MergeGroup(CombatZone zone)
+    {
+        var group = new List<CombatZone> { zone };
+        var seen = new HashSet<string> { zone.Id };
+        for (int i = 0; i < group.Count; i++)
+            foreach (var n in MergedNeighbours(group[i]))
+                if (seen.Add(n.Id)) group.Add(n);
+        return group;
+    }
+
+    /// <summary>
+    /// Distance between two zones for range, same-zone and melee checks.
+    /// With no merges it is exactly <see cref="CombatProfiles.ZoneDistance"/>
+    /// (Manhattan, gaps ignored as before). With merges, a merged group is one
+    /// zone, so it shortens every line that passes through it as well as those
+    /// that start or end in it: the shortest way over the groups, counting
+    /// the Manhattan distance from one group to the next.
+    /// </summary>
+    public int Distance(CombatZone a, CombatZone b)
+    {
+        if (a.Id == b.Id) return 0;
+        if (!HasMerges) return CombatProfiles.ZoneDistance(a, b);
+        // The groups on the way: the start's, the target's, and every merged one
+        var groups = new List<List<CombatZone>> { MergeGroup(a) };
+        if (groups[0].Any(z => z.Id == b.Id)) return 0;
+        groups.Add(MergeGroup(b));
+        foreach (var z in Zones)
+            if (!groups.Any(g => g.Any(x => x.Id == z.Id)) && MergeGroup(z) is { Count: > 1 } merged)
+                groups.Add(merged);
+
+        // Dijkstra from the first group to the second
+        var dist = Enumerable.Repeat(int.MaxValue, groups.Count).ToArray();
+        dist[0] = 0;
+        var open = Enumerable.Range(0, groups.Count).ToList();
+        while (true)
+        {
+            int cur = open.MinBy(i => dist[i]);
+            if (cur == 1) return dist[1];
+            open.Remove(cur);
+            foreach (int i in open)
+                dist[i] = Math.Min(dist[i], dist[cur] + groups[cur]
+                    .Min(x => groups[i].Min(y => CombatProfiles.ZoneDistance(x, y))));
+        }
+    }
+
+    /// <summary>Rewrites every zone's Kamui adjustments from the edge list,
+    /// so both sides of an edge always agree.</summary>
+    public void RefreshKamui()
+    {
+        foreach (var z in Zones) { z.AdjustNorth = z.AdjustSouth = z.AdjustEast = z.AdjustWest = 0; }
+        foreach (var e in KamuiEdges)
+        {
+            if (Zones.FirstOrDefault(z => z.Id == e.ZoneAId) is not { } a) continue;
+            if (Zones.FirstOrDefault(z => z.Id == e.ZoneBId) is not { } b) continue;
+            int dx = b.Position.X - a.Position.X, dy = b.Position.Y - a.Position.Y;
+            switch (dx, dy)
+            {
+                case (0, -1): a.AdjustNorth += e.Delta; b.AdjustSouth += e.Delta; break;
+                case (1, 0):  a.AdjustEast  += e.Delta; b.AdjustWest  += e.Delta; break;
+                case (0, 1):  a.AdjustSouth += e.Delta; b.AdjustNorth += e.Delta; break;
+                case (-1, 0): a.AdjustWest  += e.Delta; b.AdjustEast  += e.Delta; break;
+            }
+        }
+    }
+
+    /// <summary>Ends melee pairs whose units are no longer in one zone or
+    /// one merged group (after a border rises again).</summary>
+    public void DropStaleMelee()
+    {
+        MeleePairs.RemoveAll(p =>
+        {
+            var a = ZoneOf(p.EntityIdA);
+            var b = ZoneOf(p.EntityIdB);
+            return a is null || b is null || Distance(a, b) != 0;
+        });
+    }
+
+    /// <summary>Called when a unit's turn starts: its open Kamui closes (its
+    /// border changes stay until cancelled) and its off balance ends.</summary>
+    public void BeginTurnOf()
+    {
+        if (CurrentEntityId is not { } id || !Entities.TryGetValue(id, out var e)) return;
+        e.KamuiUses = 0;
+        // Off balance from Substitution lasts until its user's next turn starts
+        foreach (var unit in Entities.Values) unit.Buffs.RemoveAll(b => b.UntilCasterTurn && b.CasterId == id);
+    }
+
     public bool AreInMelee(string entityIdA, string entityIdB)
         => MeleePairs.Any(p =>
             (p.EntityIdA == entityIdA && p.EntityIdB == entityIdB) ||
@@ -1121,10 +1416,10 @@ public sealed class CombatSession
             entity.Buffs.RemoveAll(b => b.ExpiresAfterRound is int last && last <= Round);
             entity.Armors.RemoveAll(a => a.ExpiresAfterRound is int last && last <= Round);
             entity.TemporaryAspects.RemoveAll(a => a.ExpiresAfterRound is int last && last <= Round);
-            // Power-up aspects that refill every round (B1)
+            // Power-up aspects that refill every round (B1): the unit wearing
+            // it. Not a.Tags.Keys — a holder at 0 tags is no longer in there.
             foreach (var a in entity.TemporaryAspects)
-                if (a.RefreshTags is int n)
-                    foreach (var holder in a.Tags.Keys.ToList()) a.Tags[holder] = n;
+                if (a.RefreshTags is int n) a.Tags[entity.Id] = n;
             // Buffs linked to armor that broke go with it
             entity.Buffs.RemoveAll(b => b.LinkedArmorId is { } id && entity.Armors.All(x => x.Id != id));
         }
@@ -1145,8 +1440,7 @@ public sealed class CombatSession
         {
             z.ZoneAspects.RemoveAll(a => a.ExpiresAfterRound is int last && last <= Round);
             foreach (var a in z.ZoneAspects)
-                if (a.RefreshTags is int n)
-                    foreach (var holder in a.Tags.Keys.ToList()) a.Tags[holder] = n;
+                if (a.RefreshTags is int n && a.SourceCasterId is { } casterId) a.Tags[casterId] = n;
         }
 
         SceneAspects.RemoveAll(a => a.IsFragile);
@@ -1180,6 +1474,7 @@ public sealed class ActiveZoneEffect
     public required string Id { get; init; }
     public required string Name { get; init; }
     public int? JutsuId { get; init; }
+    public List<string> SourceElements { get; init; } = new();
     public required string CasterId { get; init; }
     public List<string> ZoneIds { get; init; } = new();
     /// <summary>"B3, B4" — for the log.</summary>
@@ -1214,11 +1509,16 @@ public sealed class ActiveConstruct
     public required string Id { get; init; }
     public required string Name { get; init; }
     public int? JutsuId { get; init; }
-    public required string CasterId { get; init; }
+    /// <summary>The unit that raised it; null for a scene object the GM placed.</summary>
+    public string? CasterId { get; init; }
     public required string ZoneId { get; init; }
+    /// <summary>"barrier", "persistent" (jutsu) or "object" (rules: Attacking
+    /// Objects — no caster, never expires, shields and traps nobody).</summary>
     public string Kind { get; init; } = "barrier";
     public int Durability { get; init; }
-    public int Tn => 10 * Durability;
+    /// <summary>Attacks on a barrier roll against 10 × Durability; an object
+    /// rolls against its Durability itself.</summary>
+    public int Tn => Kind == "object" ? Durability : 10 * Durability;
     public bool[] Boxes { get; init; } = Array.Empty<bool>();
     public List<string> ProtectedIds { get; init; } = new();
     public List<string> TrappedIds { get; init; } = new();

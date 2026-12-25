@@ -48,7 +48,7 @@ import {
   groupAbilities, itemKey, rangeBadge, rangeText, rankOf,
   type AbilityGroup, type AbilityItem,
 } from "../lib/abilities";
-import { effectsSummary, type ActiveJutsu } from "../lib/abilities";
+import { armourPenalty, effectsSummary, handsealBlock, type ActiveJutsu } from "../lib/abilities";
 import { movementSources } from "../board/movement";
 import type { ActionKind, ActionPool, CombatEntity, CombatPhase, EntityAbilities } from "../lib/types";
 import { signedDelta } from "../../../shared/bonus/format";
@@ -69,6 +69,10 @@ interface SkillsPanelProps {
   x: number;
   y: number;
   onSprint: () => void;
+  /** Drop the melee weapon in hand (a free action, any time). */
+  onDrop: () => void;
+  /** Kamui: open the Bend Space action (free; reflexive when not on the unit's turn). */
+  onKamuiOpen?: (jutsuId: number, reflexive: boolean) => void;
   onQuickStep: () => void;
   onAdjust: (delta: number) => void;
   onSpendAction: (kind: ActionKind, reflexive: boolean) => void;
@@ -104,7 +108,7 @@ interface SkillsPanelProps {
 
 export default function SkillsPanel({
   entity, phase, isTurn, abilities, loading, error, busy,
-  x, y, onSprint, onQuickStep, onAdjust, onSpendAction, onAdjustAction,
+  x, y, onSprint, onDrop, onKamuiOpen, onQuickStep, onAdjust, onSpendAction, onAdjustAction,
   isMoving, onMove, onCancelMove, onUse, onCast, targetingKey, onCancelTarget,
   onFullDefense, onResolveStress, round, nameOf, onRemoveBuff, onToggleAlt, onRemoveArmor,
   activeJutsu, onDispel, onClose,
@@ -152,6 +156,44 @@ export default function SkillsPanel({
       )}
       {loading && <p style={k.muted}>Loading skills…</p>}
       {error && <p style={k.error}>{error}</p>}
+
+      {entity.held && (
+        <div style={k.activeRow}>
+          <span style={k.activeText}>
+            Holding: {entity.held.name}
+            <span style={k.activeSub}>jutsu that need handseals are blocked</span>
+          </span>
+          <button style={k.dispelBtn} disabled={busy} onClick={onDrop}
+            title="Free action, any time: empty the hand. The weapon stays in the inventory.">Drop</button>
+        </div>
+      )}
+
+      {groups && onKamuiOpen && (() => {
+        // Kamui "Bend Space" (features.effects.bendSpace): a free action, opened here
+        const kamui = Object.values(groups).flat().find(i => i.kind === "jutsu" && !!i.profile.effects?.bendSpace);
+        if (!kamui || kamui.kind !== "jutsu") return null;
+        const open = entity.kamuiUses ?? 0;
+        const cp = kamui.jutsu.chakraCost;
+        const canOpen = open === 0 && phase === "Active" && !(cp !== null && cp > entity.chakraCurrent);
+        return (
+          <section style={k.section}>
+            <p style={k.sources}>
+              Kamui: {open > 0 ? `${open} use${open === 1 ? "" : "s"} left (until your next turn)` : "closed"}
+              {entity.kamuiBacklash ? ` · backlash ${entity.kamuiBacklash}` : ""}
+              {entity.kamuiIgnored ? ` · ${entity.kamuiIgnored} ignored (GM: −1)` : ""}
+            </p>
+            <button
+              style={{ ...k.action, ...(canOpen ? {} : k.disabled) }}
+              disabled={!canOpen}
+              onClick={() => onKamuiOpen(kamui.jutsu.jutsuId, !isTurn)}
+              title={`Free action${isTurn ? "" : " (reflexive, off-turn)"}: ${cp ?? "?"} CP and 1 physical stress for 3 border uses. Then use the zone panel's stretch / compress.`}
+            >
+              <span style={k.actionName}>Open Kamui</span>
+              <span style={k.sub}> · {cp ?? "?"} CP · 1 stress{isTurn ? "" : " · reflexive"}</span>
+            </button>
+          </section>
+        );
+      })()}
 
       {groups && GROUP_ORDER.map(g => {
         const items = groups[g];
@@ -204,6 +246,8 @@ export default function SkillsPanel({
                       chakra={entity.chakraCurrent}
                       canUse={canUse}
                       canCast={canCast}
+                      handseal={handsealBlock(entity, item.profile)}
+                      up={item.kind === "jutsu" && activeJutsu.some(j => j.jutsuId === item.jutsu.jutsuId && j.up)}
                       setup={phase === "Setup"}
                       reflexive={phase === "Active" && !isTurn}
                       targeting={targetingKey === key}
@@ -390,6 +434,7 @@ function MovementBlock({
   const canQuick = canAct && (left.supplemental > 0 || left.standard > 0);
   const notTurn = !isTurn ? `It isn't ${entity.name}'s turn` : undefined;
   const sprintMod = -3 * entity.quickSteps;
+  const armourMod = armourPenalty(entity, { kind: "skill", name: "Athletics" })?.value ?? 0; // worn armour (rules: Armor)
   const total = entity.movementShifts;
   const remaining = entity.movementRemaining;
 
@@ -428,7 +473,7 @@ function MovementBlock({
           disabled={!canSprint}
           onClick={onSprint}
           title={notTurn ?? (left.standard <= 0 ? "No Standard action left" :
-            `Roll Athletics ${athletics}${sprintMod ? ` ${sprintMod}` : ""} + 4dF vs TN 0, ÷10`)}
+            `Roll Athletics ${athletics}${sprintMod ? ` ${sprintMod}` : ""}${armourMod ? ` ${armourMod} (armour)` : ""} + 4dF vs TN 0, ÷10`)}
         >
           <span style={k.actionName}>Sprint</span>
           <span style={k.actionCost}>1 Standard → 1 + Ath SDC</span>
@@ -496,6 +541,10 @@ interface AbilityRowProps {
   item: AbilityItem;
   group: AbilityGroup;
   chakra: number;
+  /** Why this unit can't use it (holding a weapon), or null. */
+  handseal: string | null;
+  /** A persistent jutsu that is already up: attacks with it need no handseals. */
+  up: boolean;
   canUse: boolean;
   canCast: boolean;
   setup: boolean;
@@ -507,7 +556,7 @@ interface AbilityRowProps {
   onCancel: () => void;
 }
 
-function AbilityRow({ item, group, chakra, canUse, canCast, setup, reflexive, targeting, onUse, onCast, onCancel }: AbilityRowProps) {
+function AbilityRow({ item, group, chakra, handseal, up, canUse, canCast, setup, reflexive, targeting, onUse, onCast, onCancel }: AbilityRowProps) {
   const p = item.profile;
   const atk = p.attackKinds.filter(kd => COMBAT_KINDS.includes(kd));
   const def = p.defendsAgainst.filter(kd => COMBAT_KINDS.includes(kd));
@@ -524,13 +573,21 @@ function AbilityRow({ item, group, chakra, canUse, canCast, setup, reflexive, ta
   const showManeuver = (group === "attack" || group === "maneuver") && p.canManeuver;
   // Cast effects: buffs etc. under Buff; a movement jutsu under Movement
   const castTarget   = p.effects?.castTarget ?? "unit";
-  const showCast     = !!p.effects?.cast && (group === "buff" || (group === "sprint" && castTarget === "move"));
-  const pickText     = castTarget === "zone" ? "right-click the zone"
+  // Rapid Rejuvenation is a heal on an ally (POST .../rejuvenate), shown where casts are
+  const healing      = !!p.effects?.rejuvenate;
+  const showCast     = (!!p.effects?.cast || healing) && (group === "buff" || (group === "sprint" && castTarget === "move"));
+  const pickText     = healing ? "right-click an ally in melee range"
+    : castTarget === "zone" ? "right-click the zone"
     : castTarget === "move" ? "right-click where to go" : "right-click the target (yourself included)";
-  const castable = canCast && !lowChakra;
-  const usable = canUse && !lowChakra;
+  // Melee / Ranged Weapons can't attack without a carried weapon (server: ChooseWeapon)
+  const unarmed = !!p.needsWeapon && !p.weapons?.length;
+  const castable = canCast && !lowChakra && !handseal && !(healing && setup); // a heal is a combat action
+  const attackBlock = up ? null : handseal;
+  const usable = canUse && !lowChakra && !attackBlock;
   const actionLabel = p.action === "Supplemental" ? "Supplemental" : "Standard";
-  const useTitle = lowChakra ? "Not enough chakra"
+  const canAttack = usable && !unarmed;
+  const useTitle = attackBlock ? `Blocked: ${attackBlock}`
+    : lowChakra ? "Not enough chakra"
     : !canUse ? "Only during combat"
     : `${reflexive ? "Reflexive — outside this unit's turn. " : ""}Costs 1 ${actionLabel}. Then right-click a target on the board.`;
 
@@ -539,7 +596,8 @@ function AbilityRow({ item, group, chakra, canUse, canCast, setup, reflexive, ta
     `Range: ${rangeText(p.range)}${p.rangeByEffect?.length ? " (grows with Effect)" : ""}`,
     atk.length ? `Attack: ${atk.join("/")} — defended by ${atk.map(kd => TYPICAL_DEFENCE[kd]).join("; ")}` : null,
     def.length ? `Defends against: ${def.join(", ")}` : null,
-    p.weapon ? `Weapon:${p.weapon}${isJutsu ? " + Effect" : ""}` : (isJutsu && p.canAttack ? "Weapon: Effect" : null),
+    p.weapons?.length ? `Carries: ${p.weapons.map(w => `${w.name} (Weapon:${w.rating})`).join(", ")}` : null,
+    unarmed ? "No weapon carried" : p.weapon ? `Weapon:${p.weapon}${isJutsu ? " + Effect" : ""}` : (isJutsu && p.canAttack ? "Weapon: Effect" : null),
     p.counters ? "Counterattacks in melee" : null,
     p.noCounter ? "Can't be counterattacked" : null,
     p.effects ? `Cast: ${effectsSummary(p.effects)}` : null,
@@ -556,6 +614,7 @@ function AbilityRow({ item, group, chakra, canUse, canCast, setup, reflexive, ta
             {isJutsu ? `${item.jutsu.type}${item.jutsu.element !== "None" ? ` · ${item.jutsu.element}` : ""}` : ""}
             {isJutsu && cp !== null ? ` · ${cp}${p.cpPerEffect.length > 1 ? "+" : ""} CP` : ""}
             {lowChakra ? " · not enough chakra" : ""}
+            {(showCast ? handseal : attackBlock) ? ` · blocked: ${handseal}` : ""}
           </span>
         </span>
         <span style={k.rangeBadge} title={rangeText(p.range)}>{range}</span>
@@ -570,11 +629,12 @@ function AbilityRow({ item, group, chakra, canUse, canCast, setup, reflexive, ta
       <div style={k.chips}>
         {group !== "defence" && atk.map(kd => <span key={kd} style={k.atkChip}>{kd}</span>)}
         {group === "defence" && def.map(kd => <span key={kd} style={k.defChip}>vs {kd}</span>)}
-        {group !== "defence" && p.weapon > 0 && <span style={k.metaChip}>W:{p.weapon}</span>}
+        {showAttack && unarmed && <span style={{ ...k.metaChip, color: "#D9A441" }}>no weapon</span>}
+        {group !== "defence" && p.weapon > 0 && !unarmed && <span style={k.metaChip}>W:{p.weapon}</span>}
         {p.action === "Supplemental" && group !== "defence" && <span style={k.metaChip}>supp</span>}
         {group !== "defence" && p.area && (
           <span style={k.metaChip} title="Area: one roll, every target caught defends on its own">
-            AOE {p.area.mode === "zone" ? "zone" : p.area.mode === "melee" ? "+melee" : `≤${p.area.maxTargets ?? "N"}`}
+            AOE {p.area.mode === "zone" ? "zone" : p.area.mode === "zones" ? "zones" : p.area.mode === "melee" ? "+melee" : `≤${p.area.maxTargets ?? "N"}`}
           </span>
         )}
         {p.effects && (showCast || !p.effects.cast) && <span style={k.metaChip}>{effectsSummary(p.effects)}</span>}
@@ -585,8 +645,9 @@ function AbilityRow({ item, group, chakra, canUse, canCast, setup, reflexive, ta
         ) : (
           <>
             {showAttack && (
-              <button style={{ ...k.useBtn, ...(reflexive ? k.reflexBtn : {}), ...(usable ? {} : k.disabled) }}
-                disabled={!usable} onClick={() => onUse(false)} title={useTitle}>
+              <button style={{ ...k.useBtn, ...(reflexive ? k.reflexBtn : {}), ...(canAttack ? {} : k.disabled) }}
+                disabled={!canAttack} onClick={() => onUse(false)}
+                title={unarmed ? `No weapon for ${p.name}. Add one to the character's inventory, then reload the board.` : useTitle}>
                 {reflexive ? "attack (reflex)" : "attack"}
               </button>
             )}
@@ -602,7 +663,8 @@ function AbilityRow({ item, group, chakra, canUse, canCast, setup, reflexive, ta
                 title={lowChakra ? "Not enough chakra" : !canCast ? "Only before or during combat"
                   : setup ? `Before combat: no action spent; initiative bonuses count. Then ${pickText}.`
                   : `${reflexive ? "Reflexive — outside this unit's turn. " : ""}Costs 1 ${actionLabel}. Then ${pickText}.`}>
-                {castTarget === "move" ? (reflexive ? "move (reflex)" : "move") : reflexive ? "cast (reflex)" : "cast"}
+                {healing ? (reflexive ? "heal (reflex)" : "heal")
+                  : castTarget === "move" ? (reflexive ? "move (reflex)" : "move") : reflexive ? "cast (reflex)" : "cast"}
               </button>
             )}
           </>
@@ -735,7 +797,7 @@ const k: Record<string, React.CSSProperties> = {
     background: "#2A2415", border: "1px solid #5A4A2A", borderRadius: "3px", color: "#E8C27A",
     fontFamily: mono, fontSize: "9px", padding: "1px 6px", cursor: "pointer",
   },
-  reflexBtn: { borderColor: "#2A4A5A", color: "#8CB4D9", background: "#15222A" },
+  reflexBtn: { border: "1px solid #2A4A5A", color: "#8CB4D9", background: "#15222A" },
   moveBtn: {
     display: "flex", alignItems: "baseline", justifyContent: "center", gap: "0.5rem",
     background: "#B08D57", color: "#15151A", border: "none", borderRadius: "4px",
@@ -752,7 +814,7 @@ const k: Record<string, React.CSSProperties> = {
     display: "flex", flexDirection: "column", gap: "2px",
     padding: "3px 4px", borderRadius: "4px", border: "1px solid transparent",
   },
-  rowTargeting: { borderColor: "#D9774A", background: "#2A1C15" },
+  rowTargeting: { border: "1px solid #D9774A", background: "#2A1C15" },
   chips: { display: "flex", alignItems: "center", gap: "3px", flexWrap: "wrap", paddingLeft: "34px" },
   atkChip: {
     fontFamily: mono, fontSize: "8px", color: "#D9774A", border: "1px solid #5A3420",
@@ -770,7 +832,7 @@ const k: Record<string, React.CSSProperties> = {
     fontFamily: mono, fontSize: "9px", color: "#B8B3A3", background: "#2A2A30",
     borderRadius: "3px", padding: "0 4px", flexShrink: 0,
   },
-  cancelBtn: { background: "transparent", color: "#D9774A", borderColor: "#D9774A" },
+  cancelBtn: { background: "transparent", color: "#D9774A", border: "1px solid #D9774A" },
   pending: {
     display: "flex", alignItems: "center", gap: "0.4rem", fontSize: "12px", color: "#D94A4A",
     padding: "4px 6px", border: "1px solid #5A2420", borderRadius: "4px", background: "#2A1515",

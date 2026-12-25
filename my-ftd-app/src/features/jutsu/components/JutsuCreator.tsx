@@ -337,7 +337,7 @@ export default function JutsuCreator({
         setLoading(false);
       });
     return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- applyJutsu only calls setters
+    // applyJutsu is left out of the deps on purpose: it only calls setters
   }, [jutsuId, apiBaseUrl]);
 
   // Picking "Based on" copies that jutsu's whole spec (everything but the
@@ -354,7 +354,7 @@ export default function JutsuCreator({
       applyJutsu(await api(`${apiBaseUrl}/jutsu/${id}`, { fallback: "Couldn't load the base jutsu." }), false);
       setBasedOnId(id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't load the base jutsu.");
+      setError(errorText(err, "Couldn't load the base jutsu."));
     }
   }
 
@@ -618,7 +618,7 @@ export default function JutsuCreator({
         setEffects(EMPTY_EFFECTS); setShowEffects(false);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong.");
+      setError(errorText(err, "Something went wrong."));
     } finally {
       setSubmitting(false);
     }

@@ -4,7 +4,7 @@
 // Consequences and Injury — penalties apply to the skills the author rules
 // relevant). Each ticked consequence is −½ (Mild), −1 (Moderate) or −2
 // (Severe) × the AB of the rank rolled, cumulative, rounded up in size.
-// Mirrors ConsequencePenalty in CombatController.cs; the server recomputes
+// Mirrors ConsequencePenalty in CombatController.Rolls.cs; the server recomputes
 // it and the combat log shows it as e.g. "− 5 (1.5AB; Consequences)".
 // ---------------------------------------------------------------------------
 

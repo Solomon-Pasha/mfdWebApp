@@ -3,6 +3,7 @@
 // every debuff applies).
 
 using FatedToDie.Combat;
+using FatedToDie.Common;
 using Xunit;
 using static System.Net.HttpStatusCode;
 
@@ -37,6 +38,8 @@ public sealed class JutsuEffectTests(TestApp app)
 
     private static readonly AbilityProfile Taijutsu = CombatProfiles.ForSkill("Taijutsu", 30, new[] { "atk:Melee", "def:Melee" });
 
+    private static int Total(CombatEntity e) => Amounts.Sum(e.BuffTerms(Taijutsu).Select(t => t.Value));
+
     [Fact]
     public async Task A_thousand_buffs_all_land_and_recasting_replaces_them()
     {
@@ -49,15 +52,15 @@ public sealed class JutsuEffectTests(TestApp app)
     [Fact]
     public void Of_many_buffs_the_strongest_counts_but_every_debuff_does()
     {
-        Assert.Equal(1000, Holder(Enumerable.Range(1, 1000)).BuffTotal(Taijutsu).Total);
-        Assert.Equal(-500, Holder(Enumerable.Repeat(-1, 500)).BuffTotal(Taijutsu).Total);
-        Assert.Equal(10 - 6, Holder(new[] { 10, 9, -2, -4, 0 }).BuffTotal(Taijutsu).Total);
-        Assert.Equal(0, Holder(Array.Empty<int>()).BuffTotal(Taijutsu).Total);
+        Assert.Equal(1000, Total(Holder(Enumerable.Range(1, 1000))));
+        Assert.Equal(-500, Total(Holder(Enumerable.Repeat(-1, 500))));
+        Assert.Equal(10 - 6, Total(Holder(new[] { 10, 9, -2, -4, 0 })));
+        Assert.Equal(0, Total(Holder(Array.Empty<int>())));
     }
 
     [Fact]
     public void Two_enormous_debuffs_do_not_overflow() =>
-        Assert.True(Holder(new[] { -int.MaxValue, -int.MaxValue }).BuffTotal(Taijutsu).Total < 0);
+        Assert.True(Total(Holder(new[] { -int.MaxValue, -int.MaxValue })) < 0);
 
     [Theory]
     [InlineData("flat", 0, 0)]
@@ -177,5 +180,26 @@ public sealed class JutsuEffectTests(TestApp app)
         var (f, unit, jutsu) = await Setup(new { buffs = new[] { Make.Buff("Taijutsu", 1) } }, cp: new[] { int.MaxValue });
         Assert.Equal("chakra", (await f.Cast(unit, jutsu, Conflict)).Str("reason"));
         Assert.Empty((await f.Entity(unit))["buffs"]!.AsArray());
+    }
+
+    /// <summary>The skills panel loads this answer; one jutsu the server can't
+    /// write (a duration of "An hour" once) emptied the whole panel.</summary>
+    [Fact]
+    public async Task A_unit_with_every_seeded_jutsu_loads_its_abilities()
+    {
+        var c = app.Alice;
+        var character = await Make.Character(c);
+        var seeded = (await c.Get("/api/jutsu")).AsArray()
+            .Where(j => j!["isCanonical"]!.GetValue<bool>()).Select(j => j!.Int("id")).ToList();
+        foreach (var id in seeded)
+            await c.Post($"/api/characters/{character}/jutsu", new { jutsuId = id, level = 20 }, Created);
+        var f = await Make.Combat(c);
+        var unit = await f.Add(character);
+        var abilities = await c.Get($"{f.Url}/entities/{unit}/abilities");
+        Assert.Equal(seeded.Count, abilities["jutsu"]!.AsArray().Count);
+        // The panel leaves out what isn't a combat ability, and with it the only
+        // way to use these two
+        foreach (var name in new[] { "Rapid Rejuvenation", "Kamui: Bend Space" })
+            Assert.True(abilities["jutsu"]!.AsArray().Single(j => j!.Str("name") == name)!["profile"]!["combat"]!.GetValue<bool>(), name);
     }
 }

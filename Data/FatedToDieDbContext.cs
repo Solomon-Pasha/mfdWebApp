@@ -23,12 +23,16 @@ public sealed class FatedToDieDbContext : DbContext
     public DbSet<CharacterJutsuEntity> CharacterJutsu => Set<CharacterJutsuEntity>();
     public DbSet<CharacterAccessEntity> CharacterAccess => Set<CharacterAccessEntity>();
     public DbSet<JutsuAccessEntity> JutsuAccess => Set<JutsuAccessEntity>();
+    public DbSet<SkillAccessEntity> SkillAccess => Set<SkillAccessEntity>();
     public DbSet<StuntEntity> Stunts => Set<StuntEntity>();
     public DbSet<StuntAccessEntity> StuntAccess => Set<StuntAccessEntity>();
+    public DbSet<ItemEntity> Items => Set<ItemEntity>();
+    public DbSet<ItemAccessEntity> ItemAccess => Set<ItemAccessEntity>();
     public DbSet<TechHackingProjectEntity> TechHackingProjects => Set<TechHackingProjectEntity>();
     public DbSet<TechHackingDayEntity> TechHackingDays => Set<TechHackingDayEntity>();
     public DbSet<UserEntity> Users => Set<UserEntity>();
     public DbSet<SessionEntity> Sessions => Set<SessionEntity>();
+    public DbSet<FriendshipEntity> Friendships => Set<FriendshipEntity>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -185,8 +189,36 @@ public sealed class FatedToDieDbContext : DbContext
 
         modelBuilder.Entity<StuntAccessEntity>(entity =>
         {
-            entity.HasKey(a => new { a.StuntId, a.PlayerId });
+            entity.HasKey(a => new { a.StuntId, a.PlayerId, a.GrantedById });
             entity.Property(a => a.PlayerId).HasMaxLength(64);
+            entity.Property(a => a.GrantedById).HasMaxLength(64);
+            entity.HasIndex(a => a.PlayerId);
+        });
+
+        // ----------------------------------------------------------------
+        // Items (+ access). Inventories are in the sheet JSON.
+        // ----------------------------------------------------------------
+        modelBuilder.Entity<ItemEntity>(entity =>
+        {
+            entity.HasKey(i => i.Id);
+            entity.Property(i => i.Id).ValueGeneratedOnAdd();
+            entity.Property(i => i.Name).HasMaxLength(200).IsRequired();
+            entity.Property(i => i.Category).HasMaxLength(50).IsRequired();
+            entity.Property(i => i.CreatorId).HasMaxLength(64);
+
+            entity.HasMany(i => i.Access)
+                  .WithOne(a => a.Item)
+                  .HasForeignKey(a => a.ItemId)
+                  .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasIndex(i => i.Name).IsUnique();
+        });
+
+        modelBuilder.Entity<ItemAccessEntity>(entity =>
+        {
+            entity.HasKey(a => new { a.ItemId, a.PlayerId, a.GrantedById });
+            entity.Property(a => a.PlayerId).HasMaxLength(64);
+            entity.Property(a => a.GrantedById).HasMaxLength(64);
             entity.HasIndex(a => a.PlayerId);
         });
 
@@ -195,9 +227,10 @@ public sealed class FatedToDieDbContext : DbContext
         // ----------------------------------------------------------------
         modelBuilder.Entity<CharacterAccessEntity>(entity =>
         {
-            entity.HasKey(a => new { a.CharacterId, a.PlayerId });
+            entity.HasKey(a => new { a.CharacterId, a.PlayerId, a.GrantedById });
             entity.Property(a => a.CharacterId).HasMaxLength(64);
             entity.Property(a => a.PlayerId).HasMaxLength(64);
+            entity.Property(a => a.GrantedById).HasMaxLength(64);
 
             entity.HasOne(a => a.Character)
                   .WithMany(c => c.Access)
@@ -212,8 +245,26 @@ public sealed class FatedToDieDbContext : DbContext
         // ----------------------------------------------------------------
         modelBuilder.Entity<JutsuAccessEntity>(entity =>
         {
-            entity.HasKey(a => new { a.JutsuId, a.PlayerId });
+            entity.HasKey(a => new { a.JutsuId, a.PlayerId, a.GrantedById });
             entity.Property(a => a.PlayerId).HasMaxLength(64);
+            entity.Property(a => a.GrantedById).HasMaxLength(64);
+
+            entity.HasIndex(a => a.PlayerId);
+        });
+
+        // ----------------------------------------------------------------
+        // SkillAccess (access control join table)
+        // ----------------------------------------------------------------
+        modelBuilder.Entity<SkillAccessEntity>(entity =>
+        {
+            entity.HasKey(a => new { a.SkillId, a.PlayerId, a.GrantedById });
+            entity.Property(a => a.PlayerId).HasMaxLength(64);
+            entity.Property(a => a.GrantedById).HasMaxLength(64);
+
+            entity.HasOne(a => a.Skill)
+                  .WithMany()
+                  .HasForeignKey(a => a.SkillId)
+                  .OnDelete(DeleteBehavior.Cascade);
 
             entity.HasIndex(a => a.PlayerId);
         });
@@ -282,10 +333,30 @@ public sealed class FatedToDieDbContext : DbContext
             // "Alice" and "alice" are treated as the same username.
             entity.HasIndex(u => u.Username).IsUnique();
 
+            entity.Property(u => u.FriendCode).HasMaxLength(10);
+            entity.HasIndex(u => u.FriendCode).IsUnique();
+
             entity.HasMany(u => u.Sessions)
                   .WithOne(s => s.User)
                   .HasForeignKey(s => s.UserId)
                   .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // ----------------------------------------------------------------
+        // Friendships (and pending requests): one row per pair of users
+        // ----------------------------------------------------------------
+        modelBuilder.Entity<FriendshipEntity>(entity =>
+        {
+            entity.HasKey(f => f.Id);
+            entity.Property(f => f.UserAId).HasMaxLength(64);
+            entity.Property(f => f.UserBId).HasMaxLength(64);
+            entity.Property(f => f.RequestedById).HasMaxLength(64).IsRequired();
+
+            entity.HasOne(f => f.UserA).WithMany().HasForeignKey(f => f.UserAId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(f => f.UserB).WithMany().HasForeignKey(f => f.UserBId).OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasIndex(f => new { f.UserAId, f.UserBId }).IsUnique();
+            entity.HasIndex(f => f.UserBId);
         });
 
         // ----------------------------------------------------------------

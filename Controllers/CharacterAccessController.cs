@@ -4,6 +4,8 @@
 //   GET    /api/characters/{id}/access              — list players with access
 //   POST   /api/characters/{id}/access              — grant access to a player
 //   DELETE /api/characters/{id}/access/{playerId}   — revoke access
+// Only friends of the owner can be granted access (409 not-friends). The app
+// itself shares through the Social tab (SocialController).
 // ---------------------------------------------------------------------------
 
 using Microsoft.AspNetCore.Mvc;
@@ -40,7 +42,7 @@ public sealed class CharacterAccessController : ControllerBase
         var access = await _db.CharacterAccess
             .AsNoTracking()
             .Where(a => a.CharacterId == characterId)
-            .Select(a => new { a.PlayerId, a.GrantedAt })
+            .Select(a => new { a.PlayerId, a.GrantedById, a.GrantedAt })
             .ToListAsync(ct);
 
         return Ok(access.OrderBy(a => a.GrantedAt)); // SQLite can't sort by DateTimeOffset
@@ -56,19 +58,22 @@ public sealed class CharacterAccessController : ControllerBase
         [FromBody] AccessGrantRequest request,
         CancellationToken ct)
     {
-        var characterExists = await _db.Characters.AnyAsync(c => c.Id == characterId, ct);
-        if (!characterExists)
+        var ownerId = await _db.Characters.Where(c => c.Id == characterId).Select(c => c.OwnerId).FirstOrDefaultAsync(ct);
+        if (ownerId is null)
             return NotFound(new { message = $"No character found with id '{characterId}'." });
 
         var alreadyGranted = await _db.CharacterAccess
             .AnyAsync(a => a.CharacterId == characterId && a.PlayerId == request.PlayerId, ct);
         if (alreadyGranted)
             return Conflict(new { message = $"Player '{request.PlayerId}' already has access." });
+        if (!await Sharing.AreFriends(_db, ownerId, request.PlayerId, ct))
+            return Conflict(new { reason = "not-friends", message = "You can only share with the owner's friends (Social tab)." });
 
         _db.CharacterAccess.Add(new CharacterAccessEntity
         {
             CharacterId = characterId,
             PlayerId = request.PlayerId,
+            GrantedById = SessionMiddleware.GetUser(HttpContext)!.Id,
             GrantedAt = DateTimeOffset.UtcNow,
         });
         await _db.SaveChangesAsync(ct);
@@ -98,13 +103,11 @@ public sealed class CharacterAccessController : ControllerBase
                 message = "Cannot revoke access from the character's owner."
             });
 
-        var row = await _db.CharacterAccess
-            .FirstOrDefaultAsync(a => a.CharacterId == characterId && a.PlayerId == playerId, ct);
-        if (row is null)
+        var grants = await _db.CharacterAccess.Where(a => a.CharacterId == characterId && a.PlayerId == playerId).ToListAsync(ct);
+        if (grants.Count == 0)
             return NotFound(new { message = $"Player '{playerId}' does not have access." });
 
-        _db.CharacterAccess.Remove(row);
-        await _db.SaveChangesAsync(ct);
+        await Sharing.Revoke(_db, grants, ct); // and whatever they passed on
 
         return NoContent();
     }

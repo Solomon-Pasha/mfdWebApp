@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 
 import { useNavigate, useParams } from "react-router";
+import EditGuard from "../../../shared/EditGuard";
 import SkillCreator from "../components/SkillCreator";
 import StuntLinks from "../../stunts/components/StuntLinks";
 
@@ -20,11 +21,13 @@ export default function SkillEditPage() {
 
   return (
     <div style={styles.page}>
-      <SkillCreator
-        skillId={skillId}
-        onCreated={() => navigate("/characters")}
-        onSaved={() => navigate("/characters")}
-      />
+      <EditGuard url={skillId === undefined ? null : `/api/skills/${skillId}`} noun="skill">
+        <SkillCreator
+          skillId={skillId}
+          onCreated={() => navigate("/characters")}
+          onSaved={() => navigate("/characters")}
+        />
+      </EditGuard>
       {skillId !== undefined && <StuntLinks kind="skill" skillId={skillId} />}
     </div>
   );

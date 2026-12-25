@@ -18,6 +18,8 @@
 //   zone        a zone effect: zone aspect with tags, raised borders,
 //               buffs/debuffs on everyone inside, a hazard each round
 //               (Wind Wall, Hiding in the Mist, Bleeding River, Bile)
+//   rejuvenate  Rapid Rejuvenation: a Medical Ninjutsu heal of an ally's
+//               physical stress (its own endpoint, not a cast)
 //   construct   a barrier with Durability (own stress track, TN 10 per
 //               point) that attacks must break first and that can trap a
 //               target (Whirlwind Barrier, Geode Coffin), or a persistent
@@ -82,7 +84,7 @@ public sealed record BuffDef
     public List<string> Skills { get; init; } = new();
     public string? Element { get; init; }
     public EffectFormula Formula { get; init; } = new();
-    /// <summary>A penalty (debuff). Debuffs all apply; buffs don't stack.</summary>
+    /// <summary>A penalty (debuff). Debuffs all apply; buffs stack only through owned combination stunts (BuffStacking).</summary>
     public bool Negative { get; init; }
     /// <summary>Second value the GM can switch to (e.g. Living Roots while moving).</summary>
     public EffectFormula? Alt { get; init; }
@@ -136,6 +138,14 @@ public sealed record MovementDef
     public EffectFormula? IgnoreBorder { get; init; }
     /// <summary>Only along one row or column (no turns).</summary>
     public bool Straight { get; init; }
+    /// <summary>Substitution (rules: Substitution → Movement Between Zones): when
+    /// the zone crossed has a Border above 0, the jutsu's level is rolled and
+    /// turned into an SDC as Sprint does; it must reach the Border or the user
+    /// stays put. The action and CP are spent either way.</summary>
+    public bool BorderCheck { get; init; }
+    /// <summary>After a use, whether or not the user moved: −N to every roll
+    /// until its next turn (Substitution: 2). 0 = none.</summary>
+    public int OffBalance { get; init; }
 }
 
 /// <summary>A zone effect (rules: Maneuver on a zone; Border).</summary>
@@ -165,6 +175,11 @@ public sealed record ZoneEffectDef
     /// jutsu level + this, defended with <see cref="HazardDefence"/>.</summary>
     public EffectFormula? HazardAttack { get; init; }
     public string? HazardDefence { get; init; }
+    /// <summary>Fires with the jutsu's area attack instead of a cast
+    /// (Bleeding River Impalement). The zones it picks are the attack's
+    /// zones; the jutsu can't be cast on its own. Permanent: the aspect and
+    /// borders stay for the rest of the fight.</summary>
+    public bool OnAttack { get; init; }
 }
 
 /// <summary>A lasting construct (rules: Durability; Attacking Objects).</summary>
@@ -186,6 +201,25 @@ public sealed record ConstructDef
     public bool TrapsTarget { get; init; }
 }
 
+/// <summary>Rapid Rejuvenation (rules: known-jutsu.md): a Standard action
+/// that lowers an ally's physical stress with a Medical Ninjutsu roll. Not
+/// cast: <c>POST .../rejuvenate</c> does it (see Rejuvenation.cs).</summary>
+public sealed record RejuvenateDef
+{
+    /// <summary>The jutsu's level the healer needs before it can be used.</summary>
+    public int MinLevel { get; init; } = 10;
+}
+
+/// <summary>Kamui "Bend Space" (known-stunts.md → Kamui): the stunt action
+/// is opened with <c>POST .../kamui/open</c> (free, 25 CP, 1 physical stress);
+/// while open, <c>POST .../kamui/bend</c> stretches or compresses one border
+/// per use. Not cast.</summary>
+public sealed record BendSpaceDef
+{
+    /// <summary>Uses per opening.</summary>
+    public int Uses { get; init; } = 3;
+}
+
 public sealed record CombatEffectsSpec
 {
     public List<BuffDef> Buffs { get; init; } = new();
@@ -195,18 +229,21 @@ public sealed record CombatEffectsSpec
     public MovementDef? Movement { get; init; }
     public ZoneEffectDef? Zone { get; init; }
     public ConstructDef? Construct { get; init; }
+    public RejuvenateDef? Rejuvenate { get; init; }
+    public BendSpaceDef? BendSpace { get; init; }
 
     public bool Any => Buffs.Count > 0 || PowerUp is not null || Armor is not null || Initiative is not null
-                       || Movement is not null || Zone is not null || Construct is not null;
+                       || Movement is not null || Zone is not null || Construct is not null || Rejuvenate is not null
+                       || BendSpace is not null;
 
     /// <summary>Casting it (rather than rolling it) does something: anything
     /// but a push-on-hit or a persistent attack.</summary>
     public bool Cast => Buffs.Count > 0 || PowerUp is not null || Armor is not null || Initiative is not null
-                        || Movement is { Who: "self" } || Zone is not null || Construct is { Kind: "barrier" };
+                        || Movement is { Who: "self" } || Zone is { OnAttack: false } || Construct is { Kind: "barrier" };
 
     /// <summary>"unit" (right-click a unit), "zone" (a zone effect) or
     /// "move" (pick where the user goes).</summary>
-    public string CastTarget => Zone is not null ? "zone" : Movement is { Who: "self" } && !HasUnitParts ? "move" : "unit";
+    public string CastTarget => Zone is { OnAttack: false } ? "zone" : Movement is { Who: "self" } && !HasUnitParts ? "move" : "unit";
 
     private bool HasUnitParts => Buffs.Count > 0 || PowerUp is not null || Armor is not null || Initiative is not null || Construct is not null;
 
